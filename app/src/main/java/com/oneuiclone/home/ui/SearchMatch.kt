@@ -55,6 +55,8 @@ object SearchMatch {
         val fullWords: List<String> = wordsOf(raw)
     }
 
+    private val localTitles = mapOf("com.infonow.bofa" to listOf("Bank of America Mobile Banking"))
+
     /** One searchable thing (an app): its name broken down once per search, not per keystroke. */
     class Entry<T>(val item: T, label: String, pkg: String, extraNames: List<String> = emptyList()) {
         val name = normalize(label)
@@ -62,7 +64,9 @@ object SearchMatch {
         val initials = words.joinToString("") { it.take(1) }
         val aliases: List<String> = SearchAliases.of(pkg, name)
         val pkgWords: List<String> = pkg.lowercase().split('.', '_').filter { it.length >= 3 && it !in PKG_NOISE }
-        val extras: List<AltName> = extraNames.asSequence()
+        // The activity and application can both be named BofA. Use the full name even
+        // without a store cache, and only for the bank’s actual package.
+        val extras: List<AltName> = (extraNames.asSequence() + localTitles[pkg].orEmpty().asSequence())
             .map { AltName(it) }
             .filter { it.full.isNotEmpty() && it.full != name }
             .distinctBy { it.full }
@@ -70,9 +74,12 @@ object SearchMatch {
     }
 
     /** How well [q] (already [normalize]d) matches [e]: [START]..[TYPO], or -1 for not at all. */
-    fun tier(e: Entry<*>, q: String): Int {
+    fun tier(e: Entry<*>, q: String, inSpace: Boolean = false): Int {
         if (q.isEmpty()) return -1
         if (e.name.startsWith(q)) return START
+        // A short cue like “m” for Gmail (mail) can lead in its own Space. Keep the match set
+        // unchanged, and let a longer query narrow down to the actual name as usual.
+        if (inSpace && q.length == 1 && e.name.contains(q) && e.aliases.any { it.startsWith(q) }) return START
         if (e.words.any { it.startsWith(q) } || (q.length >= 2 && e.initials.startsWith(q))) return WORD
         // "google p" also matches word by word ("Google Pay"): every typed word starts a word of the name, in order
         val typed = if (' ' in q) q.split(' ') else null

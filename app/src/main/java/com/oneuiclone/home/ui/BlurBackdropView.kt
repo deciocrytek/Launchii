@@ -12,6 +12,7 @@ class BlurBackdropView(context: Context) : View(context) {
     private var bmp: Bitmap? = null
     var tint = 0
     private val p = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val dst = Rect()
 
     fun set(b: Bitmap, radius: Float) {
         bmp = b
@@ -21,7 +22,8 @@ class BlurBackdropView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val b = bmp ?: return
-        canvas.drawBitmap(b, null, Rect(0, 0, width, height), p)
+        dst.set(0, 0, width, height)
+        canvas.drawBitmap(b, null, dst, p)
         canvas.drawColor(tint)
     }
 }

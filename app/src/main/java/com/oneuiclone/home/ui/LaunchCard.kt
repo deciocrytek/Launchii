@@ -46,6 +46,7 @@ class LaunchCard(context: Context) : View(context) {
     var fromColor: Int? = null
     /** As drawn on Home (themed when theme icons are on). */
     var icon: Bitmap? = null
+    internal var sourceShadow: com.oneuiclone.home.icons.Neumorph.OuterShadow? = null
     /** The app's own splash icon at full resolution; arrives a few frames in and fades in over [icon]. */
     var splashIcon: Drawable? = null
         set(v) { field = v; splashIconAt = android.os.SystemClock.uptimeMillis(); invalidate() }
@@ -63,6 +64,8 @@ class LaunchCard(context: Context) : View(context) {
      * the app takes over; when false, fades the logo out cleanly before the card reaches full screen.
      */
     var showSplashLogo = false
+    /** Android draws only the splash icon's foreground, at this size next to 160 dp ([com.oneuiclone.home.icons.SplashLook.SplashIcon.plain]). */
+    var splashPlain = 0f
     private var splashIconAt = 0L
     var startRadius = 0f
     /**
@@ -119,7 +122,7 @@ class LaunchCard(context: Context) : View(context) {
     }
 
     /** Built-in card-based app opening styles that work on every wallpaper. */
-    enum class Style { ZOOM_IN, GLASS_UNFOLD, MAGNETIC_SHELF, POLAROID_FRAME, MERCURY_TETHER, FLOATING_SHEET, SNOWGLOBE_BLOOM, BAUBLE_BLOOM }
+    enum class Style { ZOOM_IN, GLASS_UNFOLD, MAGNETIC_SHELF, POLAROID_FRAME, MERCURY_TETHER, FLOATING_SHEET, FLOATING_SHEET_MET, SNOWGLOBE_BLOOM, BAUBLE_BLOOM }
 
     /**
      * Which built-in card animation to draw. For [Style.ZOOM_IN], [progress] is spring-driven; for all other styles,
@@ -133,6 +136,19 @@ class LaunchCard(context: Context) : View(context) {
 
     /** Whether the card is light enough to want dark status / navigation bar icons. */
     val isLight get() = Color.luminance(color) > 0.5f
+
+    /** Floating Sheet Met: the launch's clock, the frame being drawn on it, and how dark Home goes when the wallpaper can't. */
+    var arrival: com.oneuiclone.home.motion.AppArrival? = null
+    var frameAt = 0L
+    var sheetDim = 0f
+    val sheet = com.oneuiclone.home.motion.SheetMotion.Pose()
+
+    /** Works out [sheet] for the frame at [now]. */
+    fun poseSheet(now: Long): com.oneuiclone.home.motion.SheetMotion.Pose {
+        frameAt = now
+        val a = arrival ?: return sheet
+        return com.oneuiclone.home.motion.SheetMotion.pose(sheet, a.since(now), a.arrivedFor(now), a.logoStays)
+    }
 
     private val dimPaint = Paint().apply { color = Color.BLACK }
     private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -208,6 +224,8 @@ class LaunchCard(context: Context) : View(context) {
     private var vignetteH = 0
 
     override fun onDraw(canvas: Canvas) {
+        // Carry the source shadow under the growing card, including an interrupted open in reverse.
+        sourceShadow?.draw(canvas, from, (255 * (1f - smoothstep(progress / 0.2f))).toInt())
         if (retracting) { drawRetract(canvas); return }
         when (style) {
             Style.GLASS_UNFOLD -> { drawUnfold(canvas); return }
@@ -215,6 +233,7 @@ class LaunchCard(context: Context) : View(context) {
             Style.POLAROID_FRAME -> { drawPolaroidFrame(canvas); return }
             Style.MERCURY_TETHER -> { drawMercuryTether(canvas); return }
             Style.FLOATING_SHEET -> { drawFloatingSheet(canvas); return }
+            Style.FLOATING_SHEET_MET -> { drawSheetMet(canvas); return }
             Style.SNOWGLOBE_BLOOM -> {
                 festiveArt.drawSnowglobe(canvas, width.toFloat(), height.toFloat(), from, startRadius, endRadius, endScale, progress, widgetCapture != null, festiveDrawer)
                 return
@@ -285,14 +304,19 @@ class LaunchCard(context: Context) : View(context) {
         val solid = lerp(fromAlpha, 1f, (f / FROM_ALPHA_GONE).coerceAtMost(1f))
         cardPaint.color = c
         cardPaint.alpha = (Color.alpha(c) * shown * solid).toInt()
+        val met = style == Style.FLOATING_SHEET_MET
+        if (met) shadowUnderCard(sheet.shadow * f * shown * solid)
         canvas.drawRoundRect(rect, r, r, cardPaint)
+        cardPaint.clearShadowLayer()
         if (widgetCapture != null) {
             val wAlpha = 1f - smoothstep(((f - 0.06f) / 0.36f).coerceIn(0f, 1f))
             drawWidgetSnapshot(canvas, rect, r, wAlpha, f)
         } else {
-            val size = lerp(if (fromIconPx < 0f) from.width() else fromIconPx, splashIconPx, f)
+            // Floating Sheet Met's logo is still on its way to its size: from what it was, not from the splash's
+            val pc = if (met) sheet.rise * f else f
+            val size = lerp(if (fromIconPx < 0f) from.width() else fromIconPx, splashIconPx * (if (met) sheet.scale else 1f), pc)
             iconRect.set(rect.centerX() - size / 2f, rect.centerY() - size / 2f, rect.centerX() + size / 2f, rect.centerY() + size / 2f)
-            drawIconOnly(canvas, iconRect, f, shown)
+            drawIconOnly(canvas, iconRect, pc, shown)
         }
     }
 
@@ -969,6 +993,63 @@ class LaunchCard(context: Context) : View(context) {
         }
     }
 
+    /**
+     * Floating Sheet Met (0.399): the icon rises into a sheet with the screen's own proportions, centred, at about 78 %:
+     * a size Android's window always passes through. It floats there until the app shows, then is the same rectangle as
+     * that window to the end ([com.oneuiclone.home.motion.SheetMotion]).
+     */
+    private fun drawSheetMet(canvas: Canvas) {
+        val p = sheet
+        val density = resources.displayMetrics.density
+        val dimFrac = sheetDim * p.behind
+        if (dimFrac > 0.004f) {
+            dimPaint.alpha = (dimFrac * 255).toInt()
+            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), dimPaint)
+        }
+        val u = p.rise
+        val mx = width * (1f - p.scale) / 2f
+        val my = height * (1f - p.scale) / 2f
+        rect.set(lerp(from.left, mx, u), lerp(from.top, my, u), lerp(from.right, width - mx, u), lerp(from.bottom, height - my, u))
+        val r = lerp(startRadius, com.oneuiclone.home.motion.SheetMotion.CORNER_DP * density, p.corner) * p.round
+        recordPose(rect, r, dimFrac)
+
+        val dark = fromColor
+        val c = if (dark == null) color else androidx.core.graphics.ColorUtils.blendARGB(dark, color,
+            smoothstep((u - DARK_HOLD) / DARK_TURN))
+        val shown = if (fadeIn) smoothstep(u / 0.32f) else 1f
+        val solid = shown * lerp(fromAlpha, 1f, (u / FROM_ALPHA_GONE).coerceAtMost(1f))
+        // one soft shadow, only under a solid card (it would show through a see-through one)
+        val lift = p.shadow * if (solid < 1f) 0f else if (fromAlpha < 1f || fadeIn) smoothstep((u - FROM_ALPHA_GONE) / (1f - FROM_ALPHA_GONE)) else 1f
+        cardPaint.color = c
+        cardPaint.alpha = (Color.alpha(c) * solid).toInt()
+        shadowUnderCard(lift)
+        val shape = fromShape?.takeIf { u < SHAPE_GONE }
+        if (shape != null) {
+            val size = lerp(from.width(), com.oneuiclone.home.icons.IconShape.cover(rect.width(), rect.height()), u / SHAPE_GONE)
+            com.oneuiclone.home.icons.IconShape.path(shapeClip, rect.centerX(), rect.centerY(), size, shape)
+            canvas.save()
+            canvas.clipPath(shapeClip)
+        }
+        canvas.drawRoundRect(rect, r, r, cardPaint)
+        if (shape != null) canvas.restore()
+        cardPaint.clearShadowLayer()
+
+        if (widgetCapture != null) {
+            drawWidgetSnapshot(canvas, rect, r, 1f - smoothstep((u - 0.04f) / 0.5f), u)
+            return
+        }
+        val size = lerp(if (fromIconPx < 0f) from.width() else fromIconPx, splashIconPx * p.scale, u)
+        iconRect.set(rect.centerX() - size / 2f, rect.centerY() - size / 2f, rect.centerX() + size / 2f, rect.centerY() + size / 2f)
+        drawIconOnly(canvas, iconRect, u, shown)
+    }
+
+    private fun shadowUnderCard(strength: Float) {
+        if (strength <= 0.01f) return
+        val density = resources.displayMetrics.density
+        cardPaint.setShadowLayer(SHEET_SHADOW_DP * density, 0f, SHEET_SHADOW_DROP_DP * density,
+            Color.argb((SHEET_SHADOW * strength.coerceAtMost(1f) * 255).toInt(), 0, 0, 0))
+    }
+
     private fun applyCamera(canvas: Canvas, cx: Float, cy: Float, rx: Float, ry: Float, scale: Float) {
         canvas.save()
         camera.save()
@@ -984,22 +1065,25 @@ class LaunchCard(context: Context) : View(context) {
     }
 
     private fun drawIconOnly(canvas: Canvas, bounds: RectF, pc: Float, shown: Float, fadePc: Float = pc) {
-        val logoVis = if (!retracting && !showSplashLogo) {
+        val logoVis = if (!retracting && style == Style.FLOATING_SHEET_MET) sheet.logo else if (!retracting && !showSplashLogo) {
             1f - smoothstep(((fadePc - LOGO_FADE_START) / LOGO_FADE_SPAN).coerceIn(0f, 1f))
         } else 1f
         val vis = shown * logoVis
         if (vis < 0.01f) return
         val ir = lerp(ICON_RADIUS, 0.5f, (pc * 1.6f).coerceAtMost(1f)) * bounds.width()
-        clip.rewind()
-        clip.addRoundRect(bounds, ir, ir, Path.Direction.CW)
         val big = splashIcon
+        // Android leaves out this icon's plate on the splash and draws its symbol larger
+        val plain = if (style == Style.FLOATING_SHEET_MET && splashPlain > 0f && big is AdaptiveIconDrawable) lerp(1f, splashPlain, pc.coerceIn(0f, 1f)) else 0f
+        val grow = if (plain > 1f) bounds.width() * (plain - 1f) / 2f else 0f
+        clip.rewind()
+        clip.addRoundRect(bounds.left - grow, bounds.top - grow, bounds.right + grow, bounds.bottom + grow, ir + grow, ir + grow, Path.Direction.CW)
         // a dark icon stays itself while the card is still dark; the full icon fades in from then
         if (fromColor != null && pc < DARK_HOLD && big != null) splashIconAt = android.os.SystemClock.uptimeMillis()
         var bigAlpha = if (big == null) 0f else ((android.os.SystemClock.uptimeMillis() - splashIconAt) / SWAP_MS.toFloat()).coerceIn(0f, 1f)
         if (retracting) bigAlpha = minOf(bigAlpha, ((pc - RETRACT_ICON_GONE) / RETRACT_ICON_TURN).coerceIn(0f, 1f))
         val iconBg = splashIconBg
         val layerPad = if (splashIconScale > 1.01f) bounds.width() * (splashIconScale - 1f) * 0.5f
-            else if (iconBg != null) bounds.width() * 0.12f else 0f
+            else if (iconBg != null) bounds.width() * 0.12f else grow
         if (vis < 1f) {
             canvas.saveLayerAlpha(bounds.left - layerPad, bounds.top - layerPad, bounds.right + layerPad, bounds.bottom + layerPad, (vis * 255).toInt())
         } else canvas.save()
@@ -1028,9 +1112,9 @@ class LaunchCard(context: Context) : View(context) {
             if (big is AdaptiveIconDrawable) {
                 // the layers without the system mask (a circle on Pixel): the card's own clip shapes the icon. The
                 // mask covers the middle 72 of 108 units, so the layers reach a quarter of the size past each side.
-                val out = bounds.width() / 4f
+                val out = bounds.width() / 4f * (if (plain > 0f) plain else 1f) + grow
                 iconBounds.set((bounds.left - out).toInt(), (bounds.top - out).toInt(), (bounds.right + out).toInt(), (bounds.bottom + out).toInt())
-                big.background?.let { it.bounds = iconBounds; it.draw(canvas) }
+                if (plain == 0f) big.background?.let { it.bounds = iconBounds; it.draw(canvas) }
                 big.foreground?.let { it.bounds = iconBounds; it.draw(canvas) }
             } else if (paddedVector) {
                 val scaled = bounds.width() * lerp(1f, splashIconScale, pc)
@@ -1083,6 +1167,10 @@ class LaunchCard(context: Context) : View(context) {
         /** Floating Sheet: scrim darkening and transition knot from floating sheet (88% × 80%) to full bleed. */
         const val FLOATING_DIM = 0.30f
         const val FLOATING_STAGE = 0.54f
+        /** Floating Sheet Met: its shadow's radius, drop and strength. */
+        const val SHEET_SHADOW_DP = 40f
+        const val SHEET_SHADOW_DROP_DP = 16f
+        const val SHEET_SHADOW = 0.4f
         private val EMPH = PathInterpolator(0.20f, 0f, 0f, 1f)
         private val FAST_OUT = PathInterpolator(0.05f, 0.85f, 0.18f, 1f)
         private val IOS_X = PathInterpolator(0.18f, 0.88f, 0.22f, 1f)

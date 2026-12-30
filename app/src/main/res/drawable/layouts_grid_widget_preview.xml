@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The 2×2 Layouts widget for the widget picker: four tiles, the one in use filled -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="120dp"
+    android:height="120dp"
+    android:viewportWidth="120"
+    android:viewportHeight="120">
+    <path android:fillColor="#99606A8A" android:pathData="M30,2h60a28,28 0,0 1,28,28v60a28,28 0,0 1,-28,28h-60a28,28 0,0 1,-28,-28v-60a28,28 0,0 1,28,-28z" />
+    <path android:fillColor="#FF5B74E8" android:pathData="M24,10h19a14,14 0,0 1,14,14v19a14,14 0,0 1,-14,14h-19a14,14 0,0 1,-14,-14v-19a14,14 0,0 1,14,-14z" />
+    <path android:fillColor="#40FFFFFF" android:pathData="M77,10h19a14,14 0,0 1,14,14v19a14,14 0,0 1,-14,14h-19a14,14 0,0 1,-14,-14v-19a14,14 0,0 1,14,-14z" />
+    <path android:fillColor="#40FFFFFF" android:pathData="M24,63h19a14,14 0,0 1,14,14v19a14,14 0,0 1,-14,14h-19a14,14 0,0 1,-14,-14v-19a14,14 0,0 1,14,-14z" />
+    <path android:fillColor="#40FFFFFF" android:pathData="M77,63h19a14,14 0,0 1,14,14v19a14,14 0,0 1,-14,14h-19a14,14 0,0 1,-14,-14v-19a14,14 0,0 1,14,-14z" />
+    <group android:translateX="16" android:translateY="16" android:scaleX="0.75" android:scaleY="0.75">
+        <path android:fillColor="#FFFFFF" android:pathData="M10,20v-6h4v6h5v-8h3L12,3 2,12h3v8z" />
+    </group>
+</vector>

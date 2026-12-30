@@ -116,7 +116,7 @@ class WidgetResizeFrame(
         if (x1 - x0 < minSpanX) { if (handle == 0) x0 = x1 - minSpanX else x1 = x0 + minSpanX }
         if (y1 - y0 < minSpanY) { if (handle == 1) y0 = y1 - minSpanY else y1 = y0 + minSpanY }
         val ok = x0 >= 0 && y0 >= 0 && x1 <= dp.homeCols && y1 <= dp.homeRows &&
-            !model.isOccupied(item.screen, x0, y0, x1 - x0, y1 - y0, item)
+            !model.isBlocked(item.screen, x0, y0, x1 - x0, y1 - y0, WorkspaceModel.isLoose(item), item)
         if (ok) {
             item.x = x0; item.y = y0; item.sx = x1 - x0; item.sy = y1 - y0
             model.save()

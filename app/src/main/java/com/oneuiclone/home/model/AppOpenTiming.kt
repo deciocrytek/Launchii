@@ -29,6 +29,23 @@ class AppOpenTiming(context: Context) {
         return if (s.isEmpty()) null else medianOf(s).toLong()
     }
 
+    /**
+     * Records how long after the start call Android said [key]'s app was about to show ([ArrivalSignal]). [warm]: opened
+     * again soon after the last time. Those are kept apart, or cold starts would teach that a warm app needs no lead.
+     */
+    fun recordArrival(key: String, warm: Boolean, ms: Long) {
+        if (ms !in 0L..MAX_VALID_MS) return
+        val k = arrivalKey(key, warm)
+        val next = appendSample(samples(k), ms.toInt())
+        cache[k] = next
+        prefs.edit().putString(k, next.joinToString(",")).apply()
+    }
+
+    /** How long to hold the start of [key]'s app so that the floating sheet is up when it shows. */
+    fun arrivalLeadMs(key: String?, warm: Boolean): Long = arrivalLead(key?.let { samples(arrivalKey(it, warm)) } ?: IntArray(0))
+
+    private fun arrivalKey(key: String, warm: Boolean) = ARRIVAL + key + if (warm) "#warm" else ""
+
     /** Computes the adapted `(leadInMs, cardDurMs)` for [key] given the style's safe defaults. */
     fun pace(key: String?, baseLeadMs: Long, baseDurMs: Long): Pacing {
         val med = key?.let { medianCoverMs(it) }
@@ -38,7 +55,7 @@ class AppOpenTiming(context: Context) {
     /** Clears learned timings for [pkg] after an update/reinstall (its startup speed may have changed). */
     fun invalidatePackage(pkg: String) {
         val prefix = "$pkg/"
-        val toRemove = prefs.all.keys.filter { it == pkg || it.startsWith(prefix) }
+        val toRemove = prefs.all.keys.filter { it.removePrefix(ARRIVAL).let { k -> k == pkg || k.startsWith(prefix) } }
         if (toRemove.isEmpty()) return
         val ed = prefs.edit()
         for (k in toRemove) {
@@ -65,6 +82,24 @@ class AppOpenTiming(context: Context) {
         const val FAST_APPEAR_MS = 75L
         /** Floor on lead-in trimming so warm launches of an app with slower cold history never swallow the card. */
         const val MIN_LEAD_FRACTION = 0.80f
+
+        private const val ARRIVAL = "arrive:"
+        /** When the sheet wants the app to show, in ms after the tap: just as it has finished rising. */
+        const val ARRIVAL_TARGET_MS = 150L
+        /** Assumed for an app never timed: as quick as one already in memory. */
+        const val ARRIVAL_GUESS_MS = 30L
+        const val ARRIVAL_MAX_LEAD_MS = 135L
+        const val ARRIVAL_ENOUGH = 3
+
+        /**
+         * The app should never beat the sheet, and being late costs nothing (the sheet floats), so this goes by the
+         * quickest of the recent [arrivals], not their median, and allows for a quicker one until there are enough.
+         */
+        fun arrivalLead(arrivals: IntArray): Long {
+            val seen = arrivals.minOrNull()?.toLong() ?: ARRIVAL_GUESS_MS
+            val quickest = if (arrivals.size < ARRIVAL_ENOUGH) minOf(seen, ARRIVAL_GUESS_MS) else seen
+            return (ARRIVAL_TARGET_MS - quickest).coerceIn(0L, ARRIVAL_MAX_LEAD_MS)
+        }
 
         fun appendSample(existing: IntArray, value: Int): IntArray {
             val keep = existing.size.coerceAtMost(MAX_SAMPLES - 1)

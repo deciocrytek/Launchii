@@ -1,6 +1,7 @@
 package com.oneuiclone.home.settings
 
 import android.os.Bundle
+import com.oneuiclone.home.icons.QuietStyle
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -32,7 +33,12 @@ class IconThemeActivity : OneUiPage() {
         // 18 Quiet Current: plate-less single-hue silhouettes with hue-shifted ramps and third-hue overlap glow.
         val STYLES = listOf("Default", "Themed", "Frosted", "Dark", "Minimal", "Dot", "Prism", "Stencil", "Satin",
             "Doodle", "Sprinkles", "Comic", "Groovy", "Glass", "Clear Colour", "Minimal Colour", "Puffy", "Liquid Silk",
-            "Quiet Current")
+            "Quiet Current", "Quiet", "Carbon", "Cloud Clay", "Obsidian Tactile", "Pixel Match")
+        const val CARBON = 20
+        const val QUIET = 19
+        const val CLOUD_CLAY = 21
+        const val OBSIDIAN_TACTILE = 22
+        const val PIXEL_MATCH = 23
         val SUMMARIES = listOf(
             "Each app's own icon",
             "Your colour palette, or a colour you pick, on app icons",
@@ -53,21 +59,30 @@ class IconThemeActivity : OneUiPage() {
             "Glossy puffed-up colour symbols on dark frosted glass with a fine dot mesh",
             "Each app's colour filled with soft liquid waves, with pearl white symbols",
             "Plate-less single-hue silhouettes that bend into a neighbouring colour where shapes overlap",
+            "Fine line icons on translucent plates, in Honey, Ice, Iris or your own colour",
+            "Warm white linework and vermilion accents on matte charcoal",
+            "Soft porcelain pillows with raised colour symbols and dual-light depth",
+            "Matte dark hardware keycaps with scooped thumb-dishes and glowing status dots",
+            "Symbols tinted from your wallpaper on deep, quiet plates, as on Pixel. Pale plates in light mode",
         )
         /** The Icon theme page's groups, in order, and the styles in each. */
-        val GROUPS = listOf("Simple" to listOf(0, 1, 2, 14, 3, 4, 15, 13), "Stylish" to listOf(5, 6, 7, 8, 16, 17, 18), "Playful" to (9..12).toList())
-        private val THEMED = setOf(1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
-        /** The styles with a light and a dark version (Dot, Prism, the playful ones and Glass), which get Light or dark. */
-        private val LIGHT_AND_DARK = setOf(5, 6, 9, 10, 11, 12, 13)
+        val GROUPS = listOf(
+            "Simple" to listOf(0, 1, PIXEL_MATCH, QUIET, CARBON, 2, 14, 3, 4, 15, 13),
+            "Stylish" to listOf(CLOUD_CLAY, OBSIDIAN_TACTILE, 5, 6, 7, 8, 16, 17, 18),
+            "Playful" to (9..12).toList(),
+        )
+        private val THEMED = setOf(PIXEL_MATCH, CLOUD_CLAY, OBSIDIAN_TACTILE, CARBON, QUIET, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)
+        /** The styles with a light and a dark version (Pixel Match, Dot, Prism, the playful ones and Glass), which get Light or dark. */
+        private val LIGHT_AND_DARK = setOf(PIXEL_MATCH, 5, 6, 9, 10, 11, 12, 13)
         private const val COMIC = 11
-        /** The styles drawn in the theme colour (Themed, Frosted and Clear Colour's veil), which get Icon colour. */
-        private val COLOURED = setOf(1, 2, 14)
+        /** The styles drawn in the theme colour (Themed, Pixel Match, Frosted and Clear Colour's veil), which get Icon colour. */
+        private val COLOURED = setOf(1, PIXEL_MATCH, 2, 14, QUIET)
         /** The styles whose centre symbol can be switched between light and dark (Themed and Frosted). */
         private val GLYPH_COLOURED = setOf(1, 2)
         /** The see-through styles (Frosted's plate, Clear Colour's veil), which get Icon transparency. */
         private val SEE_THROUGH = setOf(2, 14)
         /** The styles whose plate has a contour (One UI's emboss, Satin's, Glass's or Clear Colour's rim), which get Icon contour. */
-        private val CONTOURED = setOf(0, 1, 2, 3, 5, 6, 7, 8, 10, 12, 13, 14, 15, 16, 17, 18)
+        private val CONTOURED = setOf(0, 1, 2, 3, 5, 6, 7, 8, 10, 12, 13, 14, 15, 16, 17, 18, CLOUD_CLAY, OBSIDIAN_TACTILE)
         /** Each look's style index. */
         private val LOOKS = mapOf(
             5 to com.oneuiclone.home.icons.IconFactory.LOOK_DOT,
@@ -84,6 +99,11 @@ class IconThemeActivity : OneUiPage() {
             16 to com.oneuiclone.home.icons.IconFactory.LOOK_PUFFY,
             17 to com.oneuiclone.home.icons.IconFactory.LOOK_FLUID,
             18 to com.oneuiclone.home.icons.IconFactory.LOOK_QUIET_CURRENT,
+            CARBON to com.oneuiclone.home.icons.IconFactory.LOOK_CARBON,
+            QUIET to com.oneuiclone.home.icons.IconFactory.LOOK_QUIET,
+            CLOUD_CLAY to com.oneuiclone.home.icons.IconFactory.LOOK_CLOUD_CLAY,
+            OBSIDIAN_TACTILE to com.oneuiclone.home.icons.IconFactory.LOOK_OBSIDIAN_TACTILE,
+            PIXEL_MATCH to com.oneuiclone.home.icons.IconFactory.LOOK_PIXEL_MATCH,
         )
 
         /** Saves style [s] (Default, Themed, …, Glass). The icon shape stays as it is (the user's choice, 0.209). */
@@ -176,6 +196,24 @@ class IconThemeActivity : OneUiPage() {
         )
         fun modeIndex(mode: String) = MODES.indexOfFirst { it.first == mode }.coerceAtLeast(0)
 
+        /**
+         * "Themed · Circle · size 100%" for a space that isn't in use, from the icon settings its record keeps
+         * (Layouts.ICON_KEYS); null when it has none yet (it takes the look in use when it's next used).
+         */
+        fun spaceSummary(context: android.content.Context, icons: org.json.JSONObject?): String? {
+            val o = icons ?: return null
+            val pack = o.optString("icon_pack", "").takeIf { it.isNotEmpty() }?.let { com.oneuiclone.home.icons.IconPackManager.labelOf(context, it) }
+            val look = o.optString("icon_look", "").let { if (it == "clear") com.oneuiclone.home.icons.IconFactory.LOOK_IOS else it }
+            val i = when {
+                o.optBoolean("dark_icons", false) -> 3; !o.optBoolean("themed_icons", false) -> 0
+                look.isNotEmpty() -> LOOKS.entries.firstOrNull { it.value == look }?.key ?: 1
+                o.optBoolean("minimal_icons", false) -> 4; o.optBoolean("glass_icons", false) -> 2; else -> 1
+            }
+            val shape = com.oneuiclone.home.icons.IconShape.name(if (i == QUIET) o.optString("quiet_shape", "circle")
+                else o.optString("icon_shape", com.oneuiclone.home.icons.IconShape.SQUIRCLE))
+            return "${pack ?: STYLES.getOrElse(i) { STYLES[0] }} · $shape · size ${o.optInt("icon_scale", 100)}%"
+        }
+
         fun style(prefs: Prefs) = when {
             prefs.darkIcons -> 3; !prefs.themedIcons -> 0
             prefs.iconLook.isNotEmpty() -> LOOKS.entries.firstOrNull { it.value == prefs.iconLook }?.key ?: 1
@@ -237,8 +275,9 @@ class IconThemeActivity : OneUiPage() {
     /** Shows the folder and widget shapes (set in Folders & widgets) in the Icon shape card's link. */
     private var shapeLinkShown: () -> Unit = {}
 
+    private var liveQuiet: QuietStyle? = null
     private fun refreshDock() = preview.render(StylePreview.Look.of(prefs, iconScale = liveScale ?: prefs.iconScale,
-        transparency = liveTransparency ?: prefs.glassIconTransparency), stripWidth() / 3, stripWidth()) { _, dock -> dockStrip.bitmap = dock }
+        transparency = liveTransparency ?: prefs.glassIconTransparency).copy(quiet = liveQuiet ?: prefs.quietStyle), stripWidth() / 3, stripWidth()) { _, dock -> dockStrip.bitmap = dock }
 
     /**
      * Icon colour (Themed and Frosted): a row with the colour in a swatch; tapping it opens the Icon colour page
@@ -246,7 +285,9 @@ class IconThemeActivity : OneUiPage() {
      */
     private fun colourRow(): (Boolean) -> Unit {
         val paletteColour = getColor(android.R.color.system_accent1_400)
-        val shown = { if (prefs.themeColor != 0) prefs.themeColor else paletteColour }
+        fun quiet() = prefs.isQuiet || prefs.activePackFallbackStyle == QUIET
+        val shown = { if (quiet()) prefs.quietColor else if (prefs.themeColor != 0) prefs.themeColor else paletteColour }
+        fun name() = if (quiet()) QuietStyle.presets[prefs.quietColor] ?: "Custom colour" else IconColourActivity.name(prefs.themeColor)
         val swatch = SwatchDot(this).apply { color = shown() }
         val chevron = android.widget.ImageView(this).apply { setImageDrawable(Chevron(sub, dp(10f), d, right = true)) }
         val trailing = LinearLayout(this).apply {
@@ -255,11 +296,11 @@ class IconThemeActivity : OneUiPage() {
             addView(swatch, LinearLayout.LayoutParams(dp(26f), dp(26f)))
             addView(chevron, LinearLayout.LayoutParams(dp(10f), dp(10f)).apply { marginStart = dp(14f) })
         }
-        val r = row("Icon colour", IconColourActivity.name(prefs.themeColor), sub, trailing, {
+        val r = row("Icon colour", name(), sub, trailing, {
             startActivity(android.content.Intent(this, IconColourActivity::class.java))
         })
         val summary = (r.getChildAt(0) as LinearLayout).getChildAt(1) as android.widget.TextView
-        colourShown = { swatch.color = shown(); summary.text = IconColourActivity.name(prefs.themeColor) }
+        colourShown = { swatch.color = shown(); summary.text = name() }
         return { on -> r.visibility = if (on) View.VISIBLE else View.GONE }
     }
 
@@ -441,7 +482,9 @@ class IconThemeActivity : OneUiPage() {
 
         // fixed: the app bar and the dock
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12f), 0, dp(12f), 0) }
-        appBar("Icons")
+        // each space has its own icons (0.360): with more than one, the title says whose these are
+        val spaces = com.oneuiclone.home.model.Layouts.list(this)
+        appBar(if (spaces.size > 1) "Icons · ${com.oneuiclone.home.model.Layouts.active(this).name}" else "Icons")
         card {
             dockStrip = PreviewCard(this@IconThemeActivity, dp(20f).toFloat(), bg).apply { contentDescription = "Your dock with these icons" }
             current?.addView(FrameLayout(this@IconThemeActivity).apply {
@@ -468,6 +511,8 @@ class IconThemeActivity : OneUiPage() {
             lateinit var frostedRows: List<View>
             lateinit var comicRows: List<View>
             lateinit var contourRows: List<View>
+            lateinit var quietRows: List<View>
+            lateinit var appsSwitch: android.widget.Switch
             lateinit var maskUnthemedRows: List<View>
             lateinit var maskUnthemedSwitch: android.widget.Switch
             lateinit var fallbackRow: View
@@ -483,6 +528,8 @@ class IconThemeActivity : OneUiPage() {
                 fallbackRow.visibility = if (isPack) View.VISIBLE else View.GONE
                 fallbackSummary.text = if (isPack && s > 0) "Yes · ${STYLES[s]}" else "No"
                 colourRows(s in COLOURED)
+                quietRows.forEach { it.visibility = if (s == QUIET) View.VISIBLE else View.GONE }
+                if (appsSwitch.isChecked != prefs.themeAppsScreen) appsSwitch.isChecked = prefs.themeAppsScreen
                 glyphColourRows.forEach { it.visibility = if (s in GLYPH_COLOURED) View.VISIBLE else View.GONE }
                 modeRows.forEach { it.visibility = if (isPack || s in LIGHT_AND_DARK) View.VISIBLE else View.GONE }
                 setDropdownSelection(modeRow, modeIndex(prefs.iconMode))
@@ -537,10 +584,19 @@ class IconThemeActivity : OneUiPage() {
                     prefs.iconShine = it; refreshAll()
                 }
             }
+            quietRows = added {
+                slider("Background transparency", prefs.quietTransparency, 0, 100, onLive = {
+                    liveQuiet = prefs.quietStyle.copy(transparency = it); refreshDock()
+                }) { prefs.quietTransparency = it; liveQuiet = null; refreshAll() }
+                slider("Outline strength", prefs.quietOutline, 0, 100, onLive = {
+                    liveQuiet = prefs.quietStyle.copy(outline = it); refreshDock()
+                }) { prefs.quietOutline = it; liveQuiet = null; refreshAll() }
+            }
             anyRows = added {
-                toggle("Apply to Apps screen and search", "Use these icons on the Apps screen and in search too, not just on Home.", prefs.themeAppsScreen) {
-                    prefs.themeAppsScreen = it
+                val appsRow = toggle("Apply to Apps screen and search", "Use these icons on the Apps screen and in search too, not just on Home.", prefs.themeAppsScreen) {
+                    if (prefs.themeAppsScreen != it) prefs.themeAppsScreen = it
                 }
+                appsSwitch = appsRow.getChildAt(1) as android.widget.Switch
             }
             frostedRows = added {
                 slider("Icon transparency", prefs.glassIconTransparency, 0, 100, onLive = { liveTransparency = it; refreshDock() }) {
@@ -553,7 +609,7 @@ class IconThemeActivity : OneUiPage() {
         }
         groupHeader("Size and labels")
         card {
-            slider("Icon size", prefs.iconScale, 85, 115, onLive = { liveScale = it; refreshDock() }) {
+            slider("Icon size", prefs.iconScale, 85, 140, onLive = { liveScale = it; refreshDock() }) {
                 prefs.iconScale = it; liveScale = null; refreshAll()
             }
             // Home labels: On, Off, or While touching (off, with names fading in while a finger is on Home; 0.263)
@@ -571,7 +627,6 @@ class IconThemeActivity : OneUiPage() {
             }
             toggle("App labels on Apps screen", null, prefs.appsLabels) { prefs.appsLabels = it }
         }
-        // Icon check (temporary, 0.168) is in Settings › Backup & advanced since 0.263
         val scroll = ScrollView(this).apply { addView(list); isVerticalScrollBarEnabled = false; clipToPadding = false }
         page.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 

@@ -53,6 +53,8 @@ class AppInfo(
     val needsPlateGlass: Boolean = false,
     /** Application-level label when it differs from [label] (e.g. "Bank of America" when the launcher activity is "BofA"). */
     val appLabel: String? = null,
+    /** The settings the icons were drawn with ([AppRepository.IconSpec]); null for ones from before it. */
+    val spec: AppRepository.IconSpec? = null,
 )
 
 /**
@@ -60,6 +62,76 @@ class AppInfo(
  * keeps them in memory (icons are pre-baked so drawing never re-applies mask/emboss).
  */
 class AppRepository(private val context: Context, private val iconFactory: IconFactory, var iconSizePx: Int) {
+
+    /**
+     * Everything an icon is drawn from (0.362): the size, dark mode, the theme settings, the statics a space keeps
+     * ([com.oneuiclone.home.icons.RenderScope]) and the palette colour when the theme takes it. Icons drawn for one
+     * are kept per spec ([cache]), so a space switch back to a look already drawn needs no redraw, and the other
+     * spaces' Home icons are drawn ahead ([prerender]).
+     */
+    data class IconSpec(
+        val size: Int, val night: Boolean, val themed: Boolean, val themeAll: Boolean, val plateAlpha: Float,
+        val dark: Boolean, val minimal: Boolean, val look: String, val mode: String, val pack: String,
+        val maskUnthemed: Boolean, val fallback: IconFactory.PackFallback,
+        val scope: com.oneuiclone.home.icons.RenderScope, val accent: Int, val quiet: com.oneuiclone.home.icons.QuietStyle,
+    )
+
+    /** Icons drawn for a spec. */
+    private class Rendered(val icon: Bitmap, val plain: Bitmap, val preview: Bitmap, val needsGlass: Boolean)
+
+    /** Spec → app → its icons; the spec in use holds all apps, the others only what [retain] keeps. Guarded by itself. */
+    private val cache = HashMap<IconSpec, HashMap<AppKey, Rendered>>()
+
+    /**
+     * The other spaces' specs and the apps on their Homes (set by Home): their icons are kept and drawn ahead; specs
+     * not in it are let go once they aren't the one in use.
+     */
+    @Volatile var retain: Map<IconSpec, Set<AppKey>> = emptyMap()
+
+    /** Recently active Spaces' specs → their Home keys (LRU of up to 4), so rapid switches never evict a Space just left. */
+    private val recentRetain = LinkedHashMap<IconSpec, Set<AppKey>>(6, 0.75f, true)
+
+    /** Monotonic generation bumped on every [reload] and [adopt] so stale background reloads abort and never overwrite a newer Space. */
+    private val reloadGen = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** Records [spec]'s Home [keys] so switching away before idle prep runs never evicts this Space's Home icons. */
+    fun retainHomeKeys(spec: IconSpec, keys: Set<AppKey>) {
+        if (keys.isEmpty()) return
+        synchronized(cache) {
+            recentRetain[spec] = HashSet(keys)
+            while (recentRetain.size > Layouts.MAX) {
+                val oldest = recentRetain.keys.firstOrNull() ?: break
+                recentRetain.remove(oldest)
+            }
+        }
+    }
+
+    /** The spec the repository's own settings make now (statics as saved, read on this thread). */
+    fun currentSpec(night: Boolean = iconFactory.isNight(), size: Int = iconSizePx, pack: String = iconPack): IconSpec =
+        specOf(size, night, themedIcons, themeAllApps, plateAlpha, darkIcons, minimalIcons, iconLook, iconMode, pack,
+            iconPackMaskUnthemed, packFallback, quietStyle, com.oneuiclone.home.icons.RenderScope(
+                com.oneuiclone.home.icons.IconShape.current, com.oneuiclone.home.icons.IconShape.keepSquircle,
+                IconFactory.comicBorder, IconFactory.iconShine, IconFactory.themeColor, IconFactory.themeGlyphDark))
+
+    /** A spec from another space's settings ([p], read-only), at [size]. */
+    fun specFor(p: Prefs, size: Int, night: Boolean = iconFactory.isNight()): IconSpec =
+        specOf(size, night, p.themedIcons, p.themeAllApps, p.iconPlateAlpha, p.darkIcons, p.minimalIcons, p.iconLook, p.iconMode,
+            p.iconPack, p.iconPackMaskUnthemed, com.oneuiclone.home.settings.IconThemeActivity.packFallback(p), p.quietStyle,
+            com.oneuiclone.home.icons.RenderScope(p.iconShape, p.keepSquircle, p.comicBorder, p.iconShine, p.themeColor, p.themeGlyphDark))
+
+    private fun specOf(size: Int, night: Boolean, themed: Boolean, themeAll: Boolean, plateAlpha: Float, dark: Boolean,
+                       minimal: Boolean, look: String, mode: String, pack: String, mask: Boolean, fb: IconFactory.PackFallback,
+                       quiet: com.oneuiclone.home.icons.QuietStyle, scope: com.oneuiclone.home.icons.RenderScope): IconSpec {
+        // the colour palette only matters to themes that actually read system_accent1_400 (a wallpaper change mustn't
+        // evict or redraw non-palette themes like Quiet, Puffy, Fluid, Glass, Minimal, Dark, etc.)
+        val palette = scope.themeColor == 0 && (
+            (pack.isEmpty() && IconFactory.usesPalette(themed, dark, minimal, look)) ||
+            (pack.isNotEmpty() && fb.enabled && IconFactory.usesPalette(fb.themed, fb.dark, fb.minimal, fb.look))
+        )
+        val accent = if (palette) try { context.getColor(android.R.color.system_accent1_400) } catch (_: Exception) { 0 } else 0
+        val effectiveQuiet = if (look == IconFactory.LOOK_QUIET) quiet else com.oneuiclone.home.icons.QuietStyle()
+        return IconSpec(size, night, themed, themeAll, plateAlpha, dark, minimal, look, mode, pack, mask, fb, scope, accent, effectiveQuiet)
+    }
 
     /** One UI "theme icons" (colour palette icons). */
     @Volatile var themedIcons = false
@@ -83,6 +155,7 @@ class AppRepository(private val context: Context, private val iconFactory: IconF
     @Volatile var themeColor = 0
     /** Whether Themed / Frosted centre symbols were last drawn in dark charcoal instead of white (IconFactory.themeGlyphDark). */
     @Volatile var themeGlyphDark = false
+    @Volatile var quietStyle = com.oneuiclone.home.icons.QuietStyle()
     /** Glass icons: how opaque a themed icon's plate is (1 = solid). */
     @Volatile var plateAlpha = 1f
     /** Active third-party icon pack package name, or empty when using a built-in theme. */
@@ -197,12 +270,15 @@ class AppRepository(private val context: Context, private val iconFactory: IconF
     }
 
     /**
-     * [force]: re-render every icon. It belongs to this reload, so one already running (some of its icons drawn with the
-     * old settings) can't use up a re-render queued behind it, which would then keep those icons.
+     * [force]: re-render every icon. [priorityKeys]: when non-empty (e.g. a Space switch whose Home icons weren't
+     * cached yet), renders those Home icons first in a fast Phase 1 (~20–60 ms) and publishes immediately so the
+     * Space never shows another Space's icons while the remaining Apps-drawer icons finish in Phase 2.
      */
-    fun reload(night: Boolean = iconFactory.isNight(), force: Boolean = false) {
+    fun reload(night: Boolean = iconFactory.isNight(), force: Boolean = false, priorityKeys: Set<AppKey> = emptySet()) {
         val size = iconSizePx
+        val gen = reloadGen.incrementAndGet()
         worker.execute {
+            if (gen != reloadGen.get()) return@execute
             val today = DynamicCalendarIcon.dateStamp()
             var activePack = iconPack
             var forceAll = force || iconPackChanged
@@ -220,69 +296,114 @@ class AppRepository(private val context: Context, private val iconFactory: IconF
                 IconPackManager.load(context, activePack, IconFactory.lookNight(iconMode, night))
             } else null
 
-            val collator = Collator.getInstance()
-            val result = ArrayList<AppInfo>()
+            val spec = currentSpec(night, size, activePack)
+            val changedNow = synchronized(changedPkgs) { HashSet(changedPkgs) }
+            synchronized(cache) {
+                when {
+                    forceAll -> cache.clear()
+                    // a new day: other specs' calendar icons are stale; they're drawn ahead again
+                    dateChanged -> cache.keys.retainAll { it == spec }
+                    changedNow.isNotEmpty() -> cache.values.forEach { m -> m.keys.removeAll { k -> changedNow.any { it.first == k.component.packageName } } }
+                }
+                // keep specs in [retain] plus the last 4 visited Spaces ([recentRetain]), trimmed to their Home apps
+                val keep = HashMap<IconSpec, MutableSet<AppKey>>()
+                for ((sp, ks) in retain) keep.getOrPut(sp) { HashSet() } += ks
+                for ((sp, ks) in recentRetain) keep.getOrPut(sp) { HashSet() } += ks
+                cache.keys.retainAll { it == spec || it in keep }
+                for ((sp, m) in cache) if (sp != spec) keep[sp]?.let { keys -> m.keys.retainAll(keys) }
+            }
+            val cachedFor = synchronized(cache) { cache[spec]?.let { HashMap(it) } ?: HashMap() }
             val old = synchronized(byKey) { HashMap(byKey) }
-            val changed = synchronized(changedPkgs) { HashSet(changedPkgs).also { changedPkgs.clear() } }
-            for (user in userManager.userProfiles) {
-                val serial = userManager.getSerialNumberForUser(user)
-                for (info in launcherApps.getActivityList(null, user)) {
-                    if (info.componentName.packageName == context.packageName) continue
-                    val key = AppKey(info.componentName, serial)
-                    val prev = old[key]
-                    val pkg = info.componentName.packageName
-                    val label = info.label.toString()
-                    val calendarRefresh = dateChanged && (
-                        DynamicCalendarIcon.isCandidatePackage(pkg) ||
-                            (activePackObj != null && activePackObj.filter.calendarCandidates(pkg, info.componentName.className, 1).isNotEmpty())
-                    )
-                    val kept = prev != null && prev.icon.width == size && prev.label == label && !forceAll &&
-                        !calendarRefresh && (pkg to user) !in changed
-                    val appLabel = if (kept) prev!!.appLabel else try {
-                        info.applicationInfo.loadLabel(context.packageManager)
-                            ?.toString()?.trim()?.takeIf { it.isNotEmpty() && !it.equals(label, ignoreCase = true) }
-                    } catch (_: Exception) { null }
-                    var preview: Bitmap? = null
-                    var needsGlass = false
-                    val (icon, plain) = if (kept) {
-                        preview = prev!!.previewIcon
-                        needsGlass = prev.needsPlateGlass
-                        prev.icon to prev.drawerIcon
-                    } else {
-                        val raw = DynamicCalendarIcon.loadOrDefault(context, info, context.resources.displayMetrics.densityDpi)
-                        val d = if (user == Process.myUserHandle()) raw else context.packageManager.getUserBadgedIcon(raw, user)
-                        val fb = packFallback
-                        val rendered = iconFactory.homeIconResult(d, size, night, themedIcons, themeAllApps, plateAlpha, darkIcons, pkg, minimalIcons, iconLook, iconMode, activePack, info.componentName, user, fb, iconPackMaskUnthemed)
-                        needsGlass = rendered.needsGlass
-                        // the see-through themes' folder previews: the symbol alone (see AppInfo.previewIcon)
-                        // Puffy: the sticker alone on the folder's smoked glass (no added contour: it has its own rim)
-                        preview = if (activePack.isNotEmpty()) {
-                            if (rendered.needsGlass && fb.enabled) {
-                                if (fb.look == com.oneuiclone.home.icons.IconFactory.LOOK_PUFFY) iconFactory.puffyPreview(d, size, pkg)
-                                else when {
-                                    fb.look == com.oneuiclone.home.icons.IconFactory.LOOK_CLEAR_COLOUR -> iconFactory.clearPreview(d, size, night, themeAllApps, pkg, iconMode)
-                                    fb.look.isEmpty() && fb.plateAlpha < 1f -> iconFactory.frostedPreview(d, size, night, themeAllApps, pkg)
-                                    else -> null
-                                }?.let { iconFactory.withContour(it) }
-                            } else null
-                        } else if (themedIcons && !darkIcons && !minimalIcons && iconLook == com.oneuiclone.home.icons.IconFactory.LOOK_PUFFY)
-                            iconFactory.puffyPreview(d, size, pkg) else when {
-                            !themedIcons || darkIcons || minimalIcons -> null
-                            iconLook == com.oneuiclone.home.icons.IconFactory.LOOK_CLEAR_COLOUR -> iconFactory.clearPreview(d, size, night, themeAllApps, pkg, iconMode)
-                            iconLook.isEmpty() && plateAlpha < 1f -> iconFactory.frostedPreview(d, size, night, themeAllApps, pkg)
-                            else -> null
-                        }?.let { iconFactory.withContour(it) }      // a faint edge round each app in the folder, no plate
-                        rendered.icon to rendered.plain
+
+            // Phase 1 (fast path for uncached Space switches): render only the active Space's Home icons first
+            // (~5–25 icons) and publish right away so Home slides in with its real icons in ~25–60 ms.
+            if (priorityKeys.isNotEmpty() && old.isNotEmpty() && !forceAll && !dateChanged && changedNow.isEmpty()) {
+                val missing = priorityKeys.filter { k ->
+                    val prev = old[k]
+                    prev != null && !(prev.icon.width == size && prev.spec == spec) && k !in cachedFor
+                }
+                if (missing.isNotEmpty()) {
+                    com.oneuiclone.home.icons.RenderScope.with(spec.scope) {
+                        for (k in missing) {
+                            if (gen != reloadGen.get()) return@with
+                            val prev = old[k] ?: continue
+                            val r = render(prev.activityInfo, prev.user, k.component.packageName, spec)
+                            cachedFor[k] = r
+                            synchronized(cache) { cache.getOrPut(spec) { HashMap() }[k] = r }
+                        }
                     }
-                    result += AppInfo(key, user, label, icon, info, plain, preview ?: icon, needsGlass, appLabel)
+                    if (gen != reloadGen.get()) return@execute
+                    val currentApps = apps
+                    if (currentApps.isNotEmpty()) {
+                        val fastOut = currentApps.map { a ->
+                            cachedFor[a.key]?.let { r -> AppInfo(a.key, a.user, a.label, r.icon, a.activityInfo, r.plain, r.preview, r.needsGlass, a.appLabel, spec) } ?: a
+                        }
+                        main.post {
+                            if (gen != reloadGen.get()) return@post
+                            synchronized(byKey) { byKey.clear(); fastOut.forEach { byKey[it.key] = it } }
+                            apps = fastOut
+                            lastChangedPackages = emptySet()
+                            listeners.forEach { it.onAppsChanged(fastOut) }
+                        }
+                    }
                 }
             }
-            result.sortWith { a, b -> collator.compare(a.label, b.label) }
-            synchronized(byKey) {
-                byKey.clear()
-                result.forEach { byKey[it.key] = it }
+
+            if (gen != reloadGen.get()) return@execute
+            val collator = Collator.getInstance()
+            val result = ArrayList<AppInfo>()
+            val changed = synchronized(changedPkgs) { HashSet(changedPkgs).also { changedPkgs.clear() } }
+            val thread = Thread.currentThread()
+            val prevPriority = thread.priority
+            // Lower priority when finishing Phase 2 behind an already-visible Space so UI animations stay silky.
+            if (priorityKeys.isNotEmpty()) thread.priority = Thread.NORM_PRIORITY - 1
+            try {
+                com.oneuiclone.home.icons.RenderScope.with(spec.scope) {
+                    for (user in userManager.userProfiles) {
+                        val serial = userManager.getSerialNumberForUser(user)
+                        for (info in launcherApps.getActivityList(null, user)) {
+                            if (gen != reloadGen.get()) return@with
+                            if (info.componentName.packageName == context.packageName) continue
+                            val key = AppKey(info.componentName, serial)
+                            val prev = old[key]
+                            val pkg = info.componentName.packageName
+                            val label = info.label.toString()
+                            val calendarRefresh = dateChanged && (
+                                DynamicCalendarIcon.isCandidatePackage(pkg) ||
+                                    (activePackObj != null && activePackObj.filter.calendarCandidates(pkg, info.componentName.className, 1).isNotEmpty())
+                            )
+                            // drawn again: the app changed, its calendar date did, or everything must be
+                            val fresh = forceAll || calendarRefresh || (pkg to user) in changed
+                            val kept = prev != null && prev.icon.width == size && prev.spec == spec && prev.label == label && !fresh
+                            val appLabel = if (kept) prev!!.appLabel else try {
+                                info.applicationInfo.loadLabel(context.packageManager)
+                                    ?.toString()?.trim()?.takeIf { it.isNotEmpty() && !it.equals(label, ignoreCase = true) }
+                            } catch (_: Exception) { null }
+                            val hit = if (kept || fresh) null else cachedFor[key]
+                            val r = when {
+                                kept -> Rendered(prev!!.icon, prev.drawerIcon, prev.previewIcon, prev.needsPlateGlass)
+                                hit != null -> hit
+                                else -> render(info, user, pkg, spec)
+                            }
+                            if (gen != reloadGen.get()) return@with
+                            // (kept ones too: once another space is in use, this one's Home icons are kept from here)
+                            synchronized(cache) { cache.getOrPut(spec) { HashMap() }[key] = r }
+                            result += AppInfo(key, user, label, r.icon, info, r.plain, r.preview, r.needsGlass, appLabel, spec)
+                        }
+                    }
+                }
+            } finally {
+                thread.priority = prevPriority
             }
+            if (gen != reloadGen.get()) return@execute
+            result.sortWith { a, b -> collator.compare(a.label, b.label) }
             main.post {
+                // Re-check generation on the main thread so a stale reload can never overwrite a newer Space.
+                if (gen != reloadGen.get()) return@post
+                synchronized(byKey) {
+                    byKey.clear()
+                    result.forEach { byKey[it.key] = it }
+                }
                 apps = result
                 lastChangedPackages = changed.mapTo(HashSet()) { it.first }
                 listeners.forEach { it.onAppsChanged(result) }
@@ -290,10 +411,116 @@ class AppRepository(private val context: Context, private val iconFactory: IconF
         }
     }
 
+    /** One app's icons drawn for [spec] (the statics as this thread sees them: see [prerender]). */
+    private fun render(info: LauncherActivityInfo, user: UserHandle, pkg: String, spec: IconSpec): Rendered {
+        val size = spec.size; val night = spec.night
+        val raw = DynamicCalendarIcon.loadOrDefault(context, info, context.resources.displayMetrics.densityDpi)
+        val d = if (user == Process.myUserHandle()) raw else context.packageManager.getUserBadgedIcon(raw, user)
+        val fb = spec.fallback
+        val activePack = spec.pack
+        val themedIcons = spec.themed; val themeAllApps = spec.themeAll; val plateAlpha = spec.plateAlpha
+        val darkIcons = spec.dark; val minimalIcons = spec.minimal; val iconLook = spec.look; val iconMode = spec.mode
+        val rendered = iconFactory.homeIconResult(d, size, night, themedIcons, themeAllApps, plateAlpha, darkIcons, pkg, minimalIcons, iconLook, iconMode, activePack, info.componentName, user, fb, spec.maskUnthemed, spec.quiet)
+        // the see-through themes' folder previews: the symbol alone (see AppInfo.previewIcon)
+        // Puffy: the sticker alone on the folder's smoked glass (no added contour: it has its own rim)
+        val preview = if (activePack.isNotEmpty()) {
+            if (rendered.needsGlass && fb.enabled) {
+                if (fb.look == com.oneuiclone.home.icons.IconFactory.LOOK_PUFFY) iconFactory.puffyPreview(d, size, pkg)
+                else when {
+                    fb.look == com.oneuiclone.home.icons.IconFactory.LOOK_CLEAR_COLOUR -> iconFactory.clearPreview(d, size, night, themeAllApps, pkg, iconMode)
+                    fb.look.isEmpty() && fb.plateAlpha < 1f -> iconFactory.frostedPreview(d, size, night, themeAllApps, pkg)
+                    else -> null
+                }?.let { iconFactory.withContour(it) }
+            } else null
+        } else if (themedIcons && !darkIcons && !minimalIcons && iconLook == com.oneuiclone.home.icons.IconFactory.LOOK_PUFFY)
+            iconFactory.puffyPreview(d, size, pkg) else when {
+            !themedIcons || darkIcons || minimalIcons -> null
+            iconLook == com.oneuiclone.home.icons.IconFactory.LOOK_CLEAR_COLOUR -> iconFactory.clearPreview(d, size, night, themeAllApps, pkg, iconMode)
+            iconLook.isEmpty() && plateAlpha < 1f -> iconFactory.frostedPreview(d, size, night, themeAllApps, pkg)
+            else -> null
+        }?.let { iconFactory.withContour(it) }      // a faint edge round each app in the folder, no plate
+        return Rendered(rendered.icon, rendered.plain, preview ?: rendered.icon, rendered.needsGlass)
+    }
+
+    /**
+     * Main thread: the apps in [spec]'s cache take its icons now (a space switch to a look drawn before or ahead), and
+     * listeners hear at once. False when nothing is cached for it; then [reload] has to draw them. Call [reload] after
+     * either way for the apps not cached (the Apps screen's).
+     */
+    fun adopt(spec: IconSpec): Boolean {
+        val m = synchronized(cache) { cache[spec]?.let { HashMap(it) } } ?: return false
+        if (m.isEmpty() || apps.isEmpty()) return false
+        // Invalidate any in-flight reload from an earlier Space so it aborts and cannot overwrite these icons.
+        reloadGen.incrementAndGet()
+        iconSizePx = spec.size
+        val out = apps.map { a ->
+            m[a.key]?.let { r -> AppInfo(a.key, a.user, a.label, r.icon, a.activityInfo, r.plain, r.preview, r.needsGlass, a.appLabel, spec) } ?: a
+        }
+        synchronized(byKey) { byKey.clear(); out.forEach { byKey[it.key] = it } }
+        apps = out
+        lastChangedPackages = emptySet()
+        listeners.forEach { it.onAppsChanged(out) }
+        return true
+    }
+
+    /** Whether [adopt] has icons ready for [spec] (and for all of [keys] when supplied). */
+    fun canAdopt(spec: IconSpec, keys: Collection<AppKey> = emptyList()): Boolean {
+        if (apps.isEmpty()) return false
+        return synchronized(cache) {
+            val m = cache[spec] ?: return false
+            if (keys.isEmpty()) m.isNotEmpty() else keys.all { it in m || get(it) == null }
+        }
+    }
+
+    /** Whether every currently loaded app already has its icon rendered for [spec]. */
+    fun hasAllCached(spec: IconSpec): Boolean {
+        val list = apps
+        if (list.isEmpty()) return false
+        return synchronized(cache) {
+            val m = cache[spec] ?: return false
+            m.size >= list.size && list.all { it.key in m }
+        }
+    }
+
+    /**
+     * Background: draws [keys]' icons for another space's [spec] (its statics in place on the worker only), so
+     * switching to it shows them at once ([adopt]). Apps already drawn for it are skipped. Runs behind any reload.
+     */
+    fun prerender(spec: IconSpec, keys: Collection<AppKey>) {
+        val gen = reloadGen.get()
+        worker.execute {
+            if (gen != reloadGen.get() || spec == currentSpec()) return@execute
+            val todo = synchronized(cache) { val m = cache[spec]; keys.filter { m?.containsKey(it) != true } }
+            if (todo.isEmpty()) return@execute
+            val thread = Thread.currentThread()
+            val prevPriority = thread.priority
+            thread.priority = Thread.NORM_PRIORITY - 1
+            try {
+                val t0 = android.os.SystemClock.uptimeMillis()
+                var n = 0
+                com.oneuiclone.home.icons.RenderScope.with(spec.scope) {
+                    for (k in todo) {
+                        if (gen != reloadGen.get()) return@with
+                        val a = get(k) ?: continue
+                        val r = try { render(a.activityInfo, a.user, k.component.packageName, spec) } catch (e: Exception) {
+                            android.util.Log.w("OneUiHome", "prerender ${k.component.packageName} failed: $e"); continue
+                        }
+                        synchronized(cache) { cache.getOrPut(spec) { HashMap() }[k] = r }
+                        n++
+                    }
+                }
+                if (gen != reloadGen.get()) return@execute
+                android.util.Log.i("OneUiHome", "space icons: drew $n ahead in ${android.os.SystemClock.uptimeMillis() - t0} ms")
+            } finally {
+                thread.priority = prevPriority
+            }
+        }
+    }
+
     /** Re-render all icons (size, dark mode change). */
-    fun invalidateIcons(newSize: Int) {
+    fun invalidateIcons(newSize: Int, force: Boolean = true, priorityKeys: Set<AppKey> = emptySet()) {
         iconSizePx = newSize
-        reload(force = true)
+        reload(force = force, priorityKeys = priorityKeys)
     }
 
     fun destroy() {

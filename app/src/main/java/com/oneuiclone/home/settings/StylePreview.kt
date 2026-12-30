@@ -62,7 +62,8 @@ class StylePreview(private val activity: Activity) {
                     val minimal: Boolean, val look: String, val mode: String, val shape: String,
                     val comicBorder: Boolean, val shine: Boolean, val themeColor: Int = 0, val iconPack: String = "",
                     val packFallback: IconFactory.PackFallback = IconFactory.PackFallback(),
-                    val themeGlyphDark: Boolean = false, val maskUnthemed: Boolean = false) {
+                    val themeGlyphDark: Boolean = false, val maskUnthemed: Boolean = false,
+                    val quiet: com.oneuiclone.home.icons.QuietStyle = com.oneuiclone.home.icons.QuietStyle()) {
         companion object {
             /** The saved settings, with any slider being dragged in their place. */
             fun of(prefs: Prefs, iconScale: Int = prefs.iconScale, transparency: Int = prefs.glassIconTransparency) = Look(
@@ -78,7 +79,7 @@ class StylePreview(private val activity: Activity) {
                 shape = prefs.iconShape,
                 comicBorder = prefs.comicBorder,
                 shine = prefs.iconShine,
-                themeColor = prefs.themeColor,
+                themeColor = prefs.themeColor, quiet = prefs.quietStyle,
                 iconPack = prefs.iconPack,
                 packFallback = IconThemeActivity.packFallback(prefs, transparency),
                 themeGlyphDark = prefs.themeGlyphDark,
@@ -149,7 +150,8 @@ class StylePreview(private val activity: Activity) {
 
     private fun read(): Loaded {
         val repo = AppRepository(activity, iconFactory, 1)
-        val model = WorkspaceModel(activity, repo)
+        val model = WorkspaceModel(activity, repo, com.oneuiclone.home.model.Layouts.activeId(activity))
+        HomeItem.unit = if (prefs.gridHalves) 2 else 1
         val ok = model.load()
         repo.destroy()
         val first = if (!ok) emptyList() else model.items.filter {
@@ -202,8 +204,10 @@ class StylePreview(private val activity: Activity) {
     fun dockHeight(outWidth: Int): Int = (outWidth * profile(100).hotseatRect.height() / width.toFloat()).toInt()
 
     private fun profile(iconScale: Int) = DeviceProfile(width, height, activity.resources.displayMetrics.density, insets,
-        homeCols = prefs.homeCols, homeRows = prefs.homeRows, appsCols = prefs.appsCols, appsRows = prefs.appsRows,
-        iconScale = iconScale / 100f)
+        wholeCols = prefs.homeCols, wholeRows = prefs.homeRows, appsCols = prefs.appsCols, appsRows = prefs.appsRows,
+        iconScale = iconScale / 100f, dockHidden = prefs.hideDock, searchHidden = prefs.hideSearchRow,
+        unit = if (prefs.gridHalves) 2 else 1, spacePill = com.oneuiclone.home.model.Layouts.list(activity).size > 1,
+        reserveHomeLabel = prefs.homeLabels || prefs.homeLabelsPeek)
 
     /**
      * Draws Home with [look] at [homeWidth] wide, and its dock band at [dockWidth] (the first row when the dock is
@@ -318,7 +322,7 @@ class StylePreview(private val activity: Activity) {
         val l = loaded ?: return
         val gen = ++generation
         val dp = profile(look.iconScale)
-        val key = listOf(dp.iconSizePx, look.themed, look.themeAll, look.plateAlpha, look.dark, look.minimal, look.look, look.mode, look.shape, look.comicBorder, look.shine, look.themeColor, look.themeGlyphDark, look.iconPack, look.maskUnthemed, look.packFallback, iconFactory.isNight())
+        val key = listOf(dp.iconSizePx, look.themed, look.themeAll, look.plateAlpha, look.dark, look.minimal, look.look, look.mode, look.shape, look.comicBorder, look.shine, look.quiet, look.themeColor, look.themeGlyphDark, look.iconPack, look.maskUnthemed, look.packFallback, iconFactory.isNight())
         val use = { made: Map<AppKey, Pair<Bitmap, Boolean>> -> if (gen == generation) then(l, dp, made) }
         if (key == iconsFor) { use(icons); return }
         io.execute {
@@ -338,7 +342,7 @@ class StylePreview(private val activity: Activity) {
         val users = activity.getSystemService(UserManager::class.java)
         return l.drawables.mapValues { (k, v) ->
             val user = users.getUserForSerialNumber(k.userSerial)
-            val r = iconFactory.homeIconResult(v.second, dp.iconSizePx, night, look.themed, look.themeAll, look.plateAlpha, look.dark, k.component.packageName, look.minimal, look.look, look.mode, look.iconPack, k.component, user, look.packFallback, look.maskUnthemed)
+            val r = iconFactory.homeIconResult(v.second, dp.iconSizePx, night, look.themed, look.themeAll, look.plateAlpha, look.dark, k.component.packageName, look.minimal, look.look, look.mode, look.iconPack, k.component, user, look.packFallback, look.maskUnthemed, look.quiet)
             r.icon to r.needsGlass
         }
     }
@@ -433,12 +437,33 @@ class StylePreview(private val activity: Activity) {
             leftMargin = dp.hotseatRect.left; topMargin = dp.hotseatRect.top
         })
 
+        val themedFolderTint = when {
+            look.dark || (look.themed && (look.look == IconFactory.LOOK_PUFFY ||
+                (look.look == IconFactory.LOOK_IOS && IconFactory.lookNight(look.mode, iconFactory.isNight())))) ->
+                com.oneuiclone.home.icons.Puffy.FOLDER_TINT
+            look.themed && look.look == IconFactory.LOOK_CARBON -> com.oneuiclone.home.icons.Carbon.FOLDER
+            look.themed && look.look == IconFactory.LOOK_CLOUD_CLAY -> com.oneuiclone.home.icons.Neumorph.CLAY_FOLDER
+            look.themed && look.look == IconFactory.LOOK_OBSIDIAN_TACTILE -> com.oneuiclone.home.icons.Neumorph.OBSIDIAN_FOLDER
+            look.themed && look.look == IconFactory.LOOK_PIXEL_MATCH -> com.oneuiclone.home.icons.PixelMatch.tones(
+                activity, look.themeColor, IconFactory.lookNight(look.mode, iconFactory.isNight())).plate
+            look.themed && look.look == IconFactory.LOOK_FLUID -> com.oneuiclone.home.icons.Fluid.FOLDER_TINT
+            look.themed && (look.plateAlpha < 1f || look.look == IconFactory.LOOK_CLEAR_COLOUR) -> {
+                val acc = if (look.themeColor != 0) look.themeColor else IconFactory.themeAccent(activity)
+                val ta = look.plateAlpha * (if (look.look == IconFactory.LOOK_CLEAR_COLOUR) (1f + IconFactory.CLEAR_VEIL_FOOT) / 2f else 1f)
+                (acc and 0x00FFFFFF) or ((ta.coerceIn(0f, 1f) * 255).toInt() shl 24)
+            }
+            else -> null
+        }
+
+        val previewNeu = if (look.themed && !look.dark && look.iconPack.isEmpty()) com.oneuiclone.home.icons.Neumorph.styleForLook(look.look) else null
+
         fun itemView(item: HomeItem): View? = when (item) {
             is HomeItem.App -> {
                 val (icon, appGlass) = made[item.key] ?: return null
                 IconView(activity, dp).apply {
                     this.icon = icon
                     label = l.drawables[item.key]?.first ?: ""
+                    neumorphOverride = previewNeu
                     if (needsGlass(look) || appGlass) plateGlass = glass
                 }
             }
@@ -451,21 +476,8 @@ class StylePreview(private val activity: Activity) {
                     hasCustomTint = item.color != 0
                 } else FolderIconView(activity, dp).apply { previews = content.map { it.first } }).apply {
                     label = item.title
-                    val smoked = look.dark || (look.themed && (look.look == IconFactory.LOOK_PUFFY ||
-                        (look.look == IconFactory.LOOK_IOS && IconFactory.lookNight(look.mode, iconFactory.isNight()))))
-                    val seeThrough = look.themed && !look.dark && (look.plateAlpha < 1f || look.look == IconFactory.LOOK_CLEAR_COLOUR)
-                    if (this !is LargeFolderIconView && item.color == 0 && smoked) {
-                        bgColor = com.oneuiclone.home.icons.Puffy.FOLDER_TINT
-                        fillOpacity = 1f
-                        glass = this@StylePreview.glass
-                    } else if (this !is LargeFolderIconView && item.color == 0 && look.themed && look.look == IconFactory.LOOK_FLUID) {
-                        bgColor = com.oneuiclone.home.icons.Fluid.FOLDER_TINT
-                        fillOpacity = 1f
-                        glass = this@StylePreview.glass
-                    } else if (this !is LargeFolderIconView && item.color == 0 && seeThrough) {
-                        val acc = if (look.themeColor != 0) look.themeColor else IconFactory.themeAccent(activity)
-                        val ta = look.plateAlpha * (if (look.look == IconFactory.LOOK_CLEAR_COLOUR) (1f + IconFactory.CLEAR_VEIL_FOOT) / 2f else 1f)
-                        bgColor = (acc and 0x00FFFFFF) or ((ta.coerceIn(0f, 1f) * 255).toInt() shl 24)
+                    if (this !is LargeFolderIconView && item.color == 0 && themedFolderTint != null) {
+                        bgColor = themedFolderTint
                         fillOpacity = 1f
                         glass = this@StylePreview.glass
                     } else {
@@ -483,6 +495,7 @@ class StylePreview(private val activity: Activity) {
             (v as? IconView)?.darkText = bright
             if (item.container == Container.HOTSEAT) {
                 (v as? IconView)?.showLabel = false
+                (v as? IconView)?.sizeOverride = dp.dockIconSizePx(dock.size)
                 hotseat.addCell(v, dock.indexOf(item), 0)
             } else {
                 (v as? IconView)?.showLabel = look.labels
@@ -492,8 +505,11 @@ class StylePreview(private val activity: Activity) {
 
         // the search button with the page dots beside it, as Launcher.buildViews places them
         val search = HomeSearchButton(activity, dp, activity.getString(com.oneuiclone.home.R.string.search_hint)).apply {
-            glassTransparency = WidgetStyles.FOLDER_DEFAULT_TRANSPARENCY / 100f
+            folderTint = themedFolderTint ?: FolderIconView.defaultGlassTint
+            darkInk = bright
             glass = this@StylePreview.glass
+            val spaces = com.oneuiclone.home.model.Layouts
+            configure(spaces.list(activity), spaces.activeId(activity), l.pages, 0, prefs.compactSearch, {}, {})
         }
         val indicator = PageIndicator(activity, dp.indicatorSlotPx * 0.7f, dp.indicatorDotPx).apply {
             opacity = 0.8f; count = l.pages; darkDots = bright
@@ -503,8 +519,8 @@ class StylePreview(private val activity: Activity) {
             setPage(0, false)
         }
         root.addView(indicator, FrameLayout.LayoutParams(MATCH_PARENT, dp.indicatorRect.height()).apply { topMargin = dp.indicatorRect.top })
-        root.addView(search, FrameLayout.LayoutParams(search.pillWidth, search.pillHeight).apply {
-            topMargin = dp.indicatorRect.top + (dp.indicatorRect.height() - search.pillHeight) / 2
+        root.addView(search, FrameLayout.LayoutParams(search.pillWidth, search.touchHeight).apply {
+            topMargin = dp.indicatorRect.top + (dp.indicatorRect.height() - search.touchHeight) / 2
         })
         if (Prefs(activity).hideSearchRow) { indicator.visibility = View.INVISIBLE; search.visibility = View.INVISIBLE }
 
@@ -597,20 +613,25 @@ class StylePreview(private val activity: Activity) {
                 iconFactory.ownColour = look.themeColor
                 val out = if (clear) Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) else patch.copy(Bitmap.Config.ARGB_8888, true)
                 val c = Canvas(out)
+                val shadow = if (look.themed && !look.dark && look.iconPack.isEmpty() && size > 0)
+                    com.oneuiclone.home.icons.Neumorph.styleForLook(look.look)?.let {
+                        com.oneuiclone.home.icons.Neumorph.OuterShadow(it, look.shape, size)
+                    } else null
                 for ((j, k) in apps.withIndex()) {
                     val d = l.drawables[k]?.second ?: continue
                     val user = users.getUserForSerialNumber(k.userSerial)
                     val rendered = try {
                         iconFactory.homeIconResult(d, size, night, look.themed, look.themeAll, look.plateAlpha, look.dark,
-                            k.component.packageName, look.minimal, look.look, look.mode, look.iconPack, k.component, user, look.packFallback, look.maskUnthemed)
+                            k.component.packageName, look.minimal, look.look, look.mode, look.iconPack, k.component, user, look.packFallback, look.maskUnthemed, look.quiet)
                     } catch (e: Exception) { continue }
                     val x = left + (j % 2) * (size + gap)
                     val y = top + (j / 2) * (size + gap)
                     if (frost != null && (needsGlass(look) || rendered.needsGlass)) {
-                        plate.set(IconFactory.maskPath(size.toFloat()))
+                        plate.set(com.oneuiclone.home.icons.IconShape.path(size.toFloat(), if (look.look == IconFactory.LOOK_QUIET) look.quiet.shape else look.shape))
                         plate.offset(x, y)
                         c.drawPath(plate, frostPaint)
                     }
+                    shadow?.draw(c, x, y)
                     c.drawBitmap(rendered.icon, x, y, paint)
                 }
                 main.post { if (!io.isShutdown && gen == tilesGen) done(i, out) }

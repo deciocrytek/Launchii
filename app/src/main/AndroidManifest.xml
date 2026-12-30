@@ -3,10 +3,6 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-    <!-- Google search suggestions in the apps-screen search -->
-    <uses-permission android:name="android.permission.INTERNET" />
-    <!-- AppUpdate checks for a metered network before downloading an update -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SET_WALLPAPER_HINTS" />
     <!-- "Choose a photo" sets a display-cropped wallpaper the launcher keeps an exact copy of -->
@@ -19,10 +15,6 @@
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
     <!-- app bubbles: a bubble is a (hidden) conversation notification, see AppBubbles -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Self-update from the GitHub releases (AppUpdate); the second lets Android 12+ do it
-         without a prompt once Launchii installed itself. -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <!-- Launchii's live wallpaper (LiveWallpaper.kt); not required, so devices without live wallpapers still install -->
     <uses-feature android:name="android.software.live_wallpaper" android:required="false" />
 
@@ -97,15 +89,6 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="com.sec.android.app.launcher.THEME" />
         </intent>
-        <!-- Minus-one left page providers: Google Discover companion bridge & Skipii -->
-        <package android:name="app.launchii.discover" />
-        <package android:name="app.lawnchair.lawnfeed" />
-        <package android:name="amirz.aidlbridge" />
-        <package android:name="com.google.android.googlequicksearchbox" />
-        <package android:name="com.skipii" />
-        <intent>
-            <action android:name="com.android.launcher3.WINDOW_OVERLAY" />
-        </intent>
     </queries>
 
     <application
@@ -113,7 +96,7 @@
         android:allowBackup="false"
         android:hardwareAccelerated="true"
         android:icon="@drawable/ic_launcher"
-        android:label="@string/app_name"
+        android:label="@string/launcher_label"
         android:supportsRtl="true">
 
         <activity
@@ -142,7 +125,7 @@
             android:name=".settings.SettingsActivity"
             android:autoRemoveFromRecents="true"
             android:exported="true"
-            android:taskAffinity="app.launchii.settings"
+            android:taskAffinity="${applicationId}.settings"
             android:label="@string/settings_label"
             android:theme="@android:style/Theme.DeviceDefault.DayNight">
             <intent-filter>
@@ -156,8 +139,8 @@
             android:name=".settings.SetupActivity"
             android:autoRemoveFromRecents="true"
             android:exported="false"
-            android:label="@string/app_name"
-            android:taskAffinity="app.launchii.settings"
+            android:label="@string/launcher_label"
+            android:taskAffinity="${applicationId}.settings"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
 
         <!-- ShortcutService only takes shortcuts from apps with a MAIN/LAUNCHER activity, and app bubbles need one
@@ -167,7 +150,7 @@
         <activity-alias
             android:name=".SettingsLauncher"
             android:exported="true"
-            android:label="@string/app_name"
+            android:label="@string/launcher_label"
             android:targetActivity=".settings.SettingsActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -181,7 +164,7 @@
             android:autoRemoveFromRecents="true"
             android:exported="false"
             android:label="Wallpaper and style"
-            android:taskAffinity="app.launchii.settings"
+            android:taskAffinity="${applicationId}.settings"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
         <!-- Settings' sections (Layout, Gestures, Search, Folders & widgets, Badges & bubbles, Permissions & setup,
              Backup & advanced, About), one per extra -->
@@ -190,7 +173,7 @@
             android:autoRemoveFromRecents="true"
             android:exported="false"
             android:label="@string/settings_label"
-            android:taskAffinity="app.launchii.settings"
+            android:taskAffinity="${applicationId}.settings"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
         <!-- Settings › Motion (App opening animation): a live preview and a chip per style -->
         <activity
@@ -198,7 +181,7 @@
             android:autoRemoveFromRecents="true"
             android:exported="false"
             android:label="App opening animation"
-            android:taskAffinity="app.launchii.settings"
+            android:taskAffinity="${applicationId}.settings"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
         <!-- Home screen edit mode › Icons -->
         <activity
@@ -206,7 +189,7 @@
             android:autoRemoveFromRecents="true"
             android:exported="false"
             android:label="Icons"
-            android:taskAffinity="app.launchii.settings"
+            android:taskAffinity="${applicationId}.settings"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
 
         <!-- Icons › Icon check (temporary, 0.168: the white-corner bug) -->
@@ -215,7 +198,7 @@
             android:autoRemoveFromRecents="true"
             android:exported="false"
             android:label="Icon check"
-            android:taskAffinity="app.launchii.settings"
+            android:taskAffinity="${applicationId}.settings"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
 
         <!-- Icons › Icon theme: every theme as a card -->
@@ -225,14 +208,14 @@
             android:autoRemoveFromRecents="true"
             android:exported="false"
             android:label="Icon colour"
-            android:taskAffinity="app.launchii.settings"
+            android:taskAffinity="${applicationId}.settings"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
         <activity
             android:name=".settings.IconThemePickerActivity"
             android:autoRemoveFromRecents="true"
             android:exported="false"
             android:label="Icon theme"
-            android:taskAffinity="app.launchii.settings"
+            android:taskAffinity="${applicationId}.settings"
             android:theme="@android:style/Theme.DeviceDefault.DayNight" />
 
         <!-- "Set as wallpaper" from any app: getCropAndSetWallpaperIntent offers CROP_AND_SET_WALLPAPER to the default
@@ -258,10 +241,20 @@
             </intent-filter>
         </activity>
 
+        <!-- Settings › Restart Launchii (Restart.kt): opens a fresh Home once the main process has ended -->
+        <activity
+            android:name=".RestartActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:process=":restart"
+            android:taskAffinity="${applicationId}.restart"
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <service
             android:name=".ui.LiveWallpaperService"
             android:exported="true"
-            android:label="@string/app_name"
+            android:label="@string/launcher_label"
             android:permission="android.permission.BIND_WALLPAPER">
             <intent-filter>
                 <action android:name="android.service.wallpaper.WallpaperService" />
@@ -273,7 +266,7 @@
         <service
             android:name=".BadgeService"
             android:exported="true"
-            android:label="@string/app_name"
+            android:label="@string/launcher_label"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
@@ -308,7 +301,7 @@
             android:excludeFromRecents="true"
             android:exported="false"
             android:noHistory="true"
-            android:taskAffinity="app.launchii.bubbles"
+            android:taskAffinity="${applicationId}.bubbles"
             android:theme="@style/Theme.OneUiHome.Invisible" />
         <!-- The Bubble, Multi Bubble and Split widgets (widgets/QuickOpenWidget.kt) -->
         <receiver
@@ -344,7 +337,30 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/split_widget_info" />
         </receiver>
-        <!-- Both in one, 2×1: Bubble on the left, Split on the right -->
+        <!-- Layouts (0.352): the 2×2 with a tile per layout, and the 1×1 that lists them -->
+        <receiver
+            android:name=".widgets.LayoutsGridWidgetProvider"
+            android:exported="true"
+            android:label="@string/layouts_grid_widget">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/layouts_grid_widget_info" />
+        </receiver>
+        <receiver
+            android:name=".widgets.LayoutSwitchWidgetProvider"
+            android:exported="true"
+            android:label="@string/layout_switch_widget">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/layout_switch_widget_info" />
+        </receiver>
+        <!-- Both in one, 2×1: Multi Bubble on the left, Split on the right -->
         <receiver
             android:name=".widgets.QuickPairWidgetProvider"
             android:exported="true"
@@ -361,7 +377,7 @@
             android:name=".widgets.HostWidgetSettingsActivity"
             android:excludeFromRecents="true"
             android:exported="true"
-            android:label="@string/app_name"
+            android:label="@string/launcher_label"
             android:theme="@style/Theme.OneUiHome.Invisible">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
@@ -373,15 +389,8 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:taskAffinity="app.launchii.quickopen"
+            android:taskAffinity="${applicationId}.quickopen"
             android:theme="@style/Theme.OneUiHome.QuickOpen"
             android:windowSoftInputMode="adjustNothing|stateHidden" />
-        <receiver
-            android:name=".UpdateReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
     </application>
 </manifest>

@@ -24,7 +24,6 @@ import android.widget.TextView
 import com.oneuiclone.home.device.DeviceProfile
 import com.oneuiclone.home.icons.IconFactory
 import com.oneuiclone.home.motion.Easing
-import kotlin.math.roundToInt
 
 /** A global option (bottom row of the One UI quick option popup). */
 class QuickOption(val label: String, val glyph: Int, val action: () -> Unit) {

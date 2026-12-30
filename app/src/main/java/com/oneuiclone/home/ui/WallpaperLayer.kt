@@ -42,7 +42,7 @@ class WallpaperLayer(context: Context) : android.view.ViewGroup(context) {
     var available = false; private set
     /** Written on the main thread, read by the widget-glass and backdrop threads ([drawSnapshot]). */
     @Volatile private var full: Bitmap? = null
-    private var small: Bitmap? = null
+    @Volatile private var small: Bitmap? = null
     private var blurProgress = 0f
     private var zoom = 1f
     var maxBlurRadiusPx = 0f
@@ -62,6 +62,8 @@ class WallpaperLayer(context: Context) : android.view.ViewGroup(context) {
         const val KEY_SYSTEM_ID = "system_id"
         /** Bumped each time the copy is rewritten: under Launchii's live wallpaper a new picture keeps the system id. */
         const val KEY_COPY_STAMP = "copy_stamp"
+        /** Copy stamp already applied in memory via a warm Space switch: skip redundant disk decode + glass rebuild. */
+        @Volatile var skipCopyStamp = -1L
         /** False once the user turned Launchii's live wallpaper off: wallpapers set here then stay image wallpapers. */
         const val KEY_LIVE_WANTED = "live_wanted"
         const val LOCK_FILE = "wallpaper_lock.png"
@@ -266,7 +268,52 @@ class WallpaperLayer(context: Context) : android.view.ViewGroup(context) {
      * because SharedPreferences keeps its listeners weakly.
      */
     private val ownCopyRecorded = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == KEY_SYSTEM_ID || key == KEY_COPY_STAMP) reload()
+        if (key == KEY_SYSTEM_ID || key == KEY_COPY_STAMP) {
+            val stamp = ownPrefs.getLong(KEY_COPY_STAMP, 0L)
+            if (stamp > 0L && stamp == skipCopyStamp) {
+                loaded = Triple(loaded.first, ownPrefs.getInt(KEY_SYSTEM_ID, -1), stamp)
+                return@OnSharedPreferenceChangeListener
+            }
+            reload()
+        }
+    }
+    @Volatile private var preparedGen = 0
+    private var deferredFullTask: Runnable? = null
+
+    /**
+     * Main thread: immediately takes a pre-warmed quarter-res wallpaper from [WallpaperHistory]'s Space warm cache
+     * (0 ms decode, no [onLoaded] rebuild), and lazily decodes the full-res [fullFile] once animations settle.
+     */
+    fun applyPrepared(smallBmp: Bitmap, fullFile: java.io.File) {
+        val gen = ++preparedGen
+        deferredFullTask?.let { main.removeCallbacks(it) }
+        small = smallBmp
+        full = null
+        sharpView.bitmap = null
+        blurView.bitmap = smallBmp
+        available = true
+        updateViews()
+        val w = width; val h = height
+        if (w <= 0 || h <= 0 || destroyed) return
+        val task = Runnable {
+            deferredFullTask = null
+            if (destroyed || gen != preparedGen) return@Runnable
+            io.execute {
+                if (destroyed || gen != preparedGen) return@execute
+                val src = try {
+                    if (fullFile.exists()) android.graphics.BitmapFactory.decodeFile(fullFile.path) else ownWallpaper()
+                } catch (_: Exception) { null } ?: return@execute
+                val f = if (src.width == w && src.height == h) src else centerCrop(src, w, h).also { src.recycle() }
+                main.post {
+                    if (destroyed || gen != preparedGen) { if (f !== full) f.recycle(); return@post }
+                    full = f
+                    sharpView.bitmap = f
+                    loaded = ids()
+                }
+            }
+        }
+        deferredFullTask = task
+        main.postDelayed(task, 950L)
     }
     @Volatile private var destroyed = false
     init { ownPrefs.registerOnSharedPreferenceChangeListener(ownCopyRecorded) }
@@ -286,7 +333,14 @@ class WallpaperLayer(context: Context) : android.view.ViewGroup(context) {
      * recorded after the change callback already reloaded.
      */
     fun reloadIfChanged() {
-        if (!destroyed) io.execute { if (ids() != loaded) main.post { reload() } }
+        if (!destroyed) io.execute {
+            val cur = ids()
+            if (cur.third > 0L && cur.third == skipCopyStamp) {
+                loaded = cur
+                return@execute
+            }
+            if (cur != loaded) main.post { reload() }
+        }
     }
 
     /** Called on the main thread after each [reload], whether or not a copy is [available]. */
@@ -297,17 +351,19 @@ class WallpaperLayer(context: Context) : android.view.ViewGroup(context) {
         val w = width
         val h = height
         if (w == 0 || h == 0 || destroyed) return
+        val gen = ++preparedGen
+        deferredFullTask?.let { main.removeCallbacks(it); deferredFullTask = null }
         io.execute {
             loaded = ids()
             // Only the launcher's own copy: reading a wallpaper set elsewhere needs All files access, which Play
             // doesn't allow for launchers. Without a copy the window blur fallback is used.
             val src = ownWallpaper()
             android.util.Log.i("OneUiHome", "wallpaper copy: " + if (src == null) "none (system ${loaded.first}, copy ${loaded.second})" else "loaded (${loaded.first})")
-            if (src == null) { main.post { if (!destroyed) { available = false; updateViews(); onLoaded?.invoke() } }; return@execute }
+            if (src == null) { main.post { if (!destroyed && gen == preparedGen) { available = false; updateViews(); onLoaded?.invoke() } }; return@execute }
             val f = if (src.width == w && src.height == h) src else centerCrop(src, w, h).also { src.recycle() }
             val s = Bitmap.createScaledBitmap(f, max(1, w / DOWNSCALE), max(1, h / DOWNSCALE), true)
             main.post {
-                if (destroyed) return@post
+                if (destroyed || gen != preparedGen) return@post
                 full = f; small = s
                 sharpView.bitmap = f
                 blurView.bitmap = s
@@ -401,7 +457,8 @@ class WallpaperLayer(context: Context) : android.view.ViewGroup(context) {
 
     /** Draw the (unblurred) wallpaper copy into [c] (window coords [w]×[h]) for backdrop snapshots. Returns false if unavailable. */
     fun drawSnapshot(c: Canvas, w: Int = width, h: Int = height): Boolean {
-        val b = full ?: return false
+        val b = full ?: small ?: return false
+        if (b.isRecycled) return false
         drawFramed(c, b, if (w > 0) w else b.width, if (h > 0) h else b.height)
         return true
     }
@@ -417,6 +474,7 @@ class WallpaperLayer(context: Context) : android.view.ViewGroup(context) {
     /** Stops loading; a wallpaper still being set finishes, so the next instance gets its copy. */
     fun destroy() {
         destroyed = true
+        deferredFullTask?.let { main.removeCallbacks(it); deferredFullTask = null }
         ownPrefs.unregisterOnSharedPreferenceChangeListener(ownCopyRecorded)
         io.shutdown()
     }
@@ -425,9 +483,12 @@ class WallpaperLayer(context: Context) : android.view.ViewGroup(context) {
         var bitmap: Bitmap? = null
             set(v) { field = v; invalidate() }
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val dst = android.graphics.Rect()
         override fun onDraw(canvas: Canvas) {
             val b = bitmap ?: return
-            canvas.drawBitmap(b, null, android.graphics.Rect(0, 0, width, height), paint)
+            if (b.isRecycled) return
+            dst.set(0, 0, width, height)
+            canvas.drawBitmap(b, null, dst, paint)
         }
     }
 

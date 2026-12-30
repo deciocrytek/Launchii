@@ -90,26 +90,26 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
     }
 
     /** Exact horizontal origin of a regular 1×1 icon inside its cell. */
-    private fun cellIconLeft(): Float = (dp.cellWidth - dp.iconSizePx) / 2f
+    private fun cellIconLeft(): Float = (dp.wholeCellWidth - dp.iconSizePx) / 2f
 
     /** Exact vertical origin of a regular 1×1 icon inside its cell (matches [IconView.iconTop]). */
     private fun cellIconTop(): Float {
         val block = dp.iconSizePx + labelBlockH()
-        return ((dp.cellHeight - block) / 2f).coerceAtLeast(0f)
+        return ((dp.wholeCellHeight - block) / 2f).coerceAtLeast(0f)
     }
 
     private fun haloX(): Float = minOf(dp.dp(11f), cellIconLeft() - dp.dp(3f)).coerceAtLeast(dp.dp(4f))
     private fun haloTop(): Float = minOf(dp.dp(11f), cellIconTop() - dp.dp(2f)).coerceAtLeast(dp.dp(4f))
     private fun haloBottom(): Float {
-        val belowRow1 = dp.cellHeight - cellIconTop() - dp.iconSizePx
+        val belowRow1 = dp.wholeCellHeight - cellIconTop() - dp.iconSizePx
         val reservedForLabel = if (showLabel) labelBlockH() else dp.dp(2f)
         val avail = (belowRow1 - reservedForLabel).coerceAtLeast(dp.dp(5f))
         val want = haloTop() + if (pageCount > 1) dp.dp(7f) else 0f
         return minOf(want, avail).coerceAtLeast(dp.dp(5f))
     }
 
-    private fun paneWidthF(): Float = dp.cellWidth + dp.iconSizePx + haloX() * 2f
-    private fun paneHeightF(): Float = dp.cellHeight + dp.iconSizePx + haloTop() + haloBottom()
+    private fun paneWidthF(): Float = dp.wholeCellWidth + dp.iconSizePx + haloX() * 2f
+    private fun paneHeightF(): Float = dp.wholeCellHeight + dp.iconSizePx + haloTop() + haloBottom()
     val paneRadiusPx: Float get() = dp.dp(32f).coerceAtMost(minOf(paneWidthF(), paneHeightF()) * 0.22f)
 
     override val iconSize: Int get() = paneWidthF().roundToInt()
@@ -127,8 +127,8 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
     /** Rect of slot [rank] (0..3 on the active page) in pane/icon coordinates — exact regular [dp.iconSizePx]. */
     override fun childRect(rank: Int, out: RectF) {
         val s = rank.coerceIn(0, PER_PAGE - 1)
-        val x = haloX() + (s % 2) * dp.cellWidth
-        val y = haloTop() + (s / 2) * dp.cellHeight
+        val x = haloX() + (s % 2) * dp.wholeCellWidth
+        val y = haloTop() + (s / 2) * dp.wholeCellHeight
         out.set(x, y, x + dp.iconSizePx, y + dp.iconSizePx)
     }
 
@@ -174,7 +174,7 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
                 v = p
             }
             slotGlassAt.setTranslate(x, y)
-            if (slotGlassPaint.aim(g, slotGlassAt)) {
+            if (slotGlassPaint.aim(g, slotGlassAt, hw = false)) {
                 ensureSlotPath()
                 slotGlassPaint.paint.alpha = 255
                 c.drawPath(slotPath!!, slotGlassPaint.paint)
@@ -414,7 +414,7 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
         if (at != null) glassAt.set(at) else { glassAt.set(drawnAt); glassAt.preTranslate(left.toFloat(), top.toFloat()) }
 
         // 1. Crisp low-blur optical wallpaper refraction (photo remains readable, never muddy)
-        if (crystalGlassPaint.aimCrystal(glass ?: plateGlass, glassAt)) {
+        if (crystalGlassPaint.aimCrystal(glass ?: plateGlass, glassAt, canvas.isHardwareAccelerated)) {
             crystalGlassPaint.paint.alpha = (255 * containerAlpha).toInt()
             canvas.drawPath(paneClipPath, crystalGlassPaint.paint)
         } else {
@@ -457,7 +457,7 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
         canvas.save()
         canvas.translate(left.toFloat(), top.toFloat())
 
-        if (containerAlpha > 0f) drawContainer(canvas, left, top)
+        if (containerAlpha > 0f && !bare) drawContainer(canvas, left, top)
 
         if (previewAlpha > 0f && apps.isNotEmpty()) {
             // Keep scrollPx synced if layout changed while idle
@@ -501,7 +501,7 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
                         } else {
                             slotGlassAt.set(drawnAt); slotGlassAt.preTranslate(left + slot.left, top + slot.top)
                         }
-                        if (slotGlassPaint.aim(pg, slotGlassAt)) {
+                        if (slotGlassPaint.aim(pg, slotGlassAt, canvas.isHardwareAccelerated)) {
                             slotGlassPaint.paint.alpha = (255 * previewAlpha).toInt()
                             canvas.save()
                             canvas.translate(slot.left, slot.top)
@@ -525,21 +525,23 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
         val dotH = dp.dp(3.2f)
         val activeW = dp.dp(11f)
         val gap = dp.dp(4.5f)
-        val widths = FloatArray(pageCount) { i ->
+        val n = pageCount
+        var totalW = gap * (n - 1)
+        for (i in 0 until n) {
             val focus = (1f - abs(pageFloat - i)).coerceIn(0f, 1f)
-            dotH + (activeW - dotH) * focus
+            totalW += dotH + (activeW - dotH) * focus
         }
-        val totalW = widths.sum() + gap * (pageCount - 1)
         var x = (w - totalW) / 2f
         val cy = h - dp.dp(7.5f)
         val rad = dotH / 2f
-        for (i in 0 until pageCount) {
+        pipPaint.color = Color.WHITE
+        for (i in 0 until n) {
             val focus = (1f - abs(pageFloat - i)).coerceIn(0f, 1f)
+            val pw = dotH + (activeW - dotH) * focus
             val a = (0.45f + 0.55f * focus) * containerAlpha * previewAlpha
-            pipPaint.color = Color.WHITE
             pipPaint.alpha = (255 * a).roundToInt()
-            canvas.drawRoundRect(x, cy - rad, x + widths[i], cy + rad, rad, rad, pipPaint)
-            x += widths[i] + gap
+            canvas.drawRoundRect(x, cy - rad, x + pw, cy + rad, rad, rad, pipPaint)
+            x += pw + gap
         }
     }
 }

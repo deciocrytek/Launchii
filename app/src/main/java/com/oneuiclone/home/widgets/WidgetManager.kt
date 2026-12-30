@@ -13,6 +13,7 @@ import android.content.IntentSender
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
@@ -61,7 +62,7 @@ class WidgetManager(private val activity: Activity) {
      * Widget clicks that send a PendingIntent: RemoteViews starts it through the clicked view's context, which is
      * the widget's [LaunchContext]. Return true when the launcher sends it itself (by calling `send`).
      */
-    var onLaunch: ((appWidgetId: Int, sender: IntentSender, send: () -> Unit) -> Boolean)? = null
+    var onLaunch: ((appWidgetId: Int, sender: IntentSender, send: (Bundle?) -> Unit) -> Boolean)? = null
 
     /** Pending add: provider waiting for bind/config result. */
     var pending: Pending? = null
@@ -98,21 +99,34 @@ class WidgetManager(private val activity: Activity) {
     fun findProvider(cn: ComponentName, user: UserHandle? = null): AppWidgetProviderInfo? =
         appWidgetManager.getInstalledProvidersForPackage(cn.packageName, user).firstOrNull { it.provider == cn }
 
-    /** Cell span for a provider (targetCellWidth/Height when declared, else min size). */
+    /** A missing work profile must never silently bind the personal instance instead. */
+    fun savedProvider(widget: com.oneuiclone.home.model.HomeItem.Widget): AppWidgetProviderInfo? {
+        val user = if (widget.profileSerial < 0) null else
+            activity.getSystemService(android.os.UserManager::class.java).getUserForSerialNumber(widget.profileSerial) ?: return null
+        return runCatching { findProvider(widget.provider, user) }.getOrNull()
+    }
+
+    /**
+     * Cell span for a provider (targetCellWidth/Height when declared, else min size), in whole spaces and then in
+     * Home's own cells (twice as many with Allow subdivisions, so a widget is placed at its usual size).
+     */
     fun spanFor(info: AppWidgetProviderInfo, dp: DeviceProfile): Pair<Int, Int> {
+        val u = dp.unit
         if (info.targetCellWidth > 0 && info.targetCellHeight > 0) {
-            return info.targetCellWidth.coerceAtMost(dp.homeCols) to info.targetCellHeight.coerceAtMost(dp.homeRows)
+            return (info.targetCellWidth * u).coerceAtMost(dp.homeCols) to (info.targetCellHeight * u).coerceAtMost(dp.homeRows)
         }
-        val sx = max(1, ceil(info.minWidth / dp.cellWidth.toFloat()).toInt())
-        val sy = max(1, ceil(info.minHeight / dp.cellHeight.toFloat()).toInt())
+        val sx = max(1, ceil(info.minWidth / dp.wholeCellWidth.toFloat()).toInt()) * u
+        val sy = max(1, ceil(info.minHeight / dp.wholeCellHeight.toFloat()).toInt()) * u
         return sx.coerceAtMost(dp.homeCols) to sy.coerceAtMost(dp.homeRows)
     }
 
     /** Start adding [info]; [onDone] is called with the bound id once ready, [onCancel] if the user says no. */
     fun add(info: AppWidgetProviderInfo, onCancel: () -> Unit = {}, onDone: (Int, AppWidgetProviderInfo) -> Unit) {
-        val id = host.allocateAppWidgetId()
+        val id = try { host.allocateAppWidgetId() } catch (_: RuntimeException) { onCancel(); return }
         val opts = Bundle()
-        if (appWidgetManager.bindAppWidgetIdIfAllowed(id, info.profile, info.provider, opts)) {
+        val bound = try { appWidgetManager.bindAppWidgetIdIfAllowed(id, info.profile, info.provider, opts) }
+        catch (_: RuntimeException) { delete(id); onCancel(); return }
+        if (bound) {
             configureOrFinish(id, info, onDone, onCancel)
         } else {
             pending = Pending(id, info, onDone, onCancel)
@@ -120,7 +134,11 @@ class WidgetManager(private val activity: Activity) {
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile)
-            activity.startActivityForResult(intent, REQUEST_BIND)
+            try { activity.startActivityForResult(intent, REQUEST_BIND) } catch (_: RuntimeException) {
+                pending = null
+                delete(id)
+                onCancel()
+            }
         }
     }
 
@@ -167,9 +185,14 @@ class WidgetManager(private val activity: Activity) {
     private val sizes = HashMap<Int, SizeF>()
     private val themes = HashMap<Int, Int>()
 
-    fun createView(context: Context, appWidgetId: Int, dp: DeviceProfile, spanX: Int, spanY: Int): AppWidgetHostView? {
+    fun createView(context: Context, appWidgetId: Int, dp: DeviceProfile, spanX: Int, spanY: Int, palette: WidgetPalette?): AppWidgetHostView? {
         val info = appWidgetManager.getAppWidgetInfo(appWidgetId) ?: return null
-        val theme = WidgetStyles.theme(activity, appWidgetId, info.provider.packageName)
+        val choice = WidgetStyles.theme(activity, appWidgetId, info.provider.packageName)
+        val theme = when {
+            choice != WidgetStyles.THEME_ICONS -> choice
+            WidgetStyles.transparency(activity, appWidgetId, info.provider.packageName) == null -> WidgetStyles.THEME_DARK
+            else -> palette?.mode ?: WidgetStyles.THEME_DARK
+        }
         val v = views[appWidgetId]?.takeIf { it.appWidgetInfo?.provider == info.provider && themes[appWidgetId] == theme }
             ?: host.createView(LaunchContext(context, appWidgetId, theme), appWidgetId, info).also {
                 views[appWidgetId]?.let { old -> (old.parent as? android.view.ViewGroup)?.removeView(old) }
@@ -225,8 +248,11 @@ class WidgetManager(private val activity: Activity) {
 
         override fun startIntentSender(intent: IntentSender, fillInIntent: Intent?, flagsMask: Int, flagsValues: Int,
                                        extraFlags: Int, options: Bundle?) {
-            val send = { super.startIntentSender(intent, fillInIntent, flagsMask, flagsValues, extraFlags, options) }
-            if (onLaunch?.invoke(appWidgetId, intent, send) != true) send()
+            val send = { signal: Bundle? ->
+                super.startIntentSender(intent, fillInIntent, flagsMask, flagsValues, extraFlags,
+                    com.oneuiclone.home.model.ArrivalSignal.merge(options, signal))
+            }
+            if (onLaunch?.invoke(appWidgetId, intent, send) != true) send(null)
         }
 
         override fun startIntentSender(intent: IntentSender, fillInIntent: Intent?, flagsMask: Int, flagsValues: Int, extraFlags: Int) =
@@ -243,6 +269,7 @@ class WidgetManager(private val activity: Activity) {
         val keyColor: Int = 0,
         val keyInner: Int = 0,
         val opacity: Float = 1f,
+        val tint: Int = 0,
         val radius: Float = 0f,
         val hasGlass: Boolean = false,
         /** Cell padding and vertical alignment lift from [com.oneuiclone.home.ui.WidgetContainer], in px. */
@@ -318,12 +345,13 @@ class WidgetManager(private val activity: Activity) {
                     android.graphics.Color.blue(keyColor) / 255f, android.graphics.Color.alpha(keyColor) / 255f)
                 sh.setFloatUniform("inner", android.graphics.Color.red(keyInner) / 255f, android.graphics.Color.green(keyInner) / 255f,
                     android.graphics.Color.blue(keyInner) / 255f, android.graphics.Color.alpha(keyInner) / 255f)
+                ColourKey.setTint(sh, tint)
                 sh.setFloatUniform("opacity", opacity)
                 sh.setFloatUniform("hasGlass", if (glassShader === ColourKey.NO_GLASS) 0f else 1f)
                 p.shader = sh
                 canvas.drawRect(0f, 0f, dstW.toFloat(), dstH.toFloat(), p)
             } else {
-                val shaded = ColourKey.shadeSoftware(content, dstW, dstH, keyColor, keyInner, opacity,
+                val shaded = ColourKey.shadeSoftware(content, dstW, dstH, keyColor, keyInner, opacity, tint,
                     if (hasGlass) glassBmp else null, glassScale, toWindow)
                 canvas.drawBitmap(shaded, null, dst, paint)
             }
@@ -348,26 +376,62 @@ class WidgetManager(private val activity: Activity) {
          * background, so this is re-applied after updates and checked before each frame (which also redraws the
          * glass when the widget moves).
          */
-        var backgroundOpacity = 1f
-            set(v) { field = v.coerceIn(0f, 1f); applyStyle() }
-        var glass: WidgetGlass? = null
-            set(v) {
-                if (field === v) return
-                if (isAttachedToWindow) { field?.views?.remove(this); v?.views?.add(this) }
-                field = v
-                applyStyle()
+        private var backgroundOpacity = 1f
+        private var glass: WidgetGlass? = null
+        private var palette: WidgetPalette? = null
+        private var tint = Color.TRANSPARENT
+
+        fun style(blur: WidgetStyles.Blur?, wallpaper: WidgetGlass) {
+            backgroundOpacity = if (blur == null) 1f else 1f - blur.transparency / 100f
+            val nextGlass = if (blur != null) wallpaper else null
+            if (glass !== nextGlass) {
+                if (isAttachedToWindow) { glass?.views?.remove(this); nextGlass?.views?.add(this) }
+                glass = nextGlass
             }
+            val next = blur?.palette?.forMode(resources.configuration.isNightModeActive)
+            tint = next?.glassTint(appWidgetInfo?.provider) ?: Color.TRANSPARENT
+            if (next != palette) {
+                palette = next
+                // Let RemoteViews resolve the theme itself. Photos and fixed colours stay intact.
+                if (next == null) resetColorResources() else setColorResources(next.resources)
+                keyDirty = true
+            }
+            styleDirty = true
+            applyStyle()
+        }
         private val styled get() = backgroundOpacity < 1f || glass != null
         val isKeyed get() = keyed && keyColor != 0
         private val wrapped = ArrayList<GlassDrawable>()
+        private var styleDirty = true
+        private var lastStyleChild: View? = null
+        private val lastStyleAt = Matrix()
+        private var lastStyleGlassVer = -1
         /**
-         * Before each frame. A widget that can't be seen (Home hidden, another page) is left as it is: the frame it
-         * shows again runs this before it's drawn, and updates restyle it straight away ([updateAppWidget]).
+         * Before each frame. Skips work completely when nothing moved and the glass didn't change, and avoids
+         * re-walking the RemoteViews tree unless the widget's content or style actually changed.
          */
         private val keepStyled = ViewTreeObserver.OnPreDrawListener {
             if ((styled || wrapped.isNotEmpty() || keyed) && isShown) {
+                val g = glass
+                val gVer = g?.fadeVersion ?: -1
+                val child = getChildAt(0)
+                val needsStyle = styleDirty || child !== lastStyleChild ||
+                    (styled && wrapped.isEmpty() && !keyed) || wrapped.any { !it.isStillAttached() }
                 styleAt.reset(); transformMatrixToGlobal(styleAt)
-                if (com.oneuiclone.home.ui.GlassMoves.onWindow(this, styleAt)) applyStyle()
+                val movedOrGlass = styleAt != lastStyleAt || gVer != lastStyleGlassVer
+                if ((needsStyle || movedOrGlass) && com.oneuiclone.home.ui.GlassMoves.onWindow(this, styleAt)) {
+                    lastStyleAt.set(styleAt)
+                    lastStyleGlassVer = gVer
+                    if (needsStyle) {
+                        styleDirty = false
+                        lastStyleChild = child
+                        applyStyle()
+                    } else if (wrapped.isNotEmpty()) {
+                        for (gd in wrapped) gd.update(backgroundOpacity, g, tint)
+                    } else if (styled) {
+                        applyKey()
+                    }
+                }
             }
             true
         }
@@ -423,7 +487,7 @@ class WidgetManager(private val activity: Activity) {
             }
             if (keyed && keyColor != 0) {
                 val raw = record { super.draw(it) } ?: return null
-                return WidgetCapture(raw, keyColor = keyColor, keyInner = keyInner, opacity = backgroundOpacity,
+                return WidgetCapture(raw, keyColor = keyColor, keyInner = keyInner, opacity = backgroundOpacity, tint = tint,
                     radius = radius * sx, hasGlass = glass != null, pad = pad, lift = lift)
             }
             if (wrapped.isNotEmpty() && glass != null) {
@@ -452,12 +516,15 @@ class WidgetManager(private val activity: Activity) {
         override fun updateAppWidget(remoteViews: RemoteViews?) {
             super.updateAppWidget(remoteViews)
             keyDirty = true
+            styleDirty = true
             applyStyle()
         }
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            keyDirty = true
+            if (keyColor == 0) keyDirty = true
+            styleDirty = true
+            lastStyleGlassVer = -1
             glass?.views?.add(this)
             viewTreeObserver.addOnPreDrawListener(keepStyled)
         }
@@ -480,7 +547,7 @@ class WidgetManager(private val activity: Activity) {
                 val d = (if (v is ImageView) v.drawable else v.background) ?: continue
                 if (!styled) { if (d is GlassDrawable) setDrawable(v, d.drawable!!); continue }
                 val g = d as? GlassDrawable ?: GlassDrawable(d, v).also { setDrawable(v, null); setDrawable(v, it) }
-                g.update(backgroundOpacity, glass)
+                g.update(backgroundOpacity, glass, tint)
                 wrapped += g
             }
             if (styled && wrapped.isEmpty()) applyKey() else clearKey()
@@ -489,8 +556,9 @@ class WidgetManager(private val activity: Activity) {
         // ---- colour-key fallback ----------------------------------------------------------------------------
         // Widgets with no background view to wrap (drawn as one surface, e.g. RemoteCompose on Android 16): the
         // background colour, read at the middle of the top edge, is replaced by glass in a GPU shader on the whole
-        // widget. Pixels near that colour blend over by how close they are. (A RenderEffect shader can't read its
-        // input anywhere but the pixel it draws, so the colour is read beforehand: from the widget's own content,
+        // widget. Pixels near that colour blend over by how close they are, and text/icon edges right on it are
+        // unmixed (see [ColourKey.AGSL]). (The shader only samples a few pixels round each one, so the colour is
+        // read beforehand: from the widget's own content,
         // drawn off screen without the effect, again after every update, re-creation or resize, as a light/dark
         // switch or new data can change it.) For [ColourKey.CLEAR_INNER] widgets the inner card's colour (Pixel
         // Weather's black/white hourly strip) is keyed out the same way.
@@ -509,11 +577,17 @@ class WidgetManager(private val activity: Activity) {
         private val keyAt = Matrix()
         private val keyToWindow = Matrix()
         private val keyGlassMatrix = Matrix()
+        private val keyFromGlassMatrix = Matrix()
         private var keyBitmap: Bitmap? = null
+        private var keyFadeVer = -1
         /** The glass's shader for the key effect, for [keyGlassFor]; moved, not made again, as the widget moves. */
         private var keyGlassShader: BitmapShader? = null
         private var keyGlassFor: Bitmap? = null
+        private var keyFromGlassShader: BitmapShader? = null
+        private var keyFromGlassFor: Bitmap? = null
+        private var keyMixShader: RuntimeShader? = null
         private var keyOpacity = -1f
+        private var keyTint = 0
         private var keyW = 0
         private var keyH = 0
 
@@ -534,22 +608,42 @@ class WidgetManager(private val activity: Activity) {
             keyToWindow.reset(); transformMatrixToGlobal(keyToWindow)
             val g = glass
             val bmp = g?.bitmap
-            if (keyed && keyToWindow == keyAt && bmp === keyBitmap && backgroundOpacity == keyOpacity && width == keyW &&
+            val fVer = g?.fadeVersion ?: -1
+            if (keyed && keyToWindow == keyAt && bmp === keyBitmap && fVer == keyFadeVer && backgroundOpacity == keyOpacity && tint == keyTint && width == keyW &&
                 height == keyH && key == keyApplied && inner == keyInnerApplied) return
-            keyAt.set(keyToWindow); keyBitmap = bmp; keyOpacity = backgroundOpacity; keyW = width; keyH = height
-            keyApplied = key; keyInnerApplied = inner
+            keyAt.set(keyToWindow); keyBitmap = bmp; keyFadeVer = fVer; keyOpacity = backgroundOpacity; keyW = width; keyH = height
+            keyApplied = key; keyInnerApplied = inner; keyTint = tint
             val sh = keyShader ?: RuntimeShader(ColourKey.AGSL).also { keyShader = it }
-            val glassShader = if (bmp != null && keyToWindow.invert(keyGlassMatrix)) {
-                keyGlassMatrix.preScale(g.scale, g.scale)                 // glass pixels → window → this view
-                (keyGlassShader?.takeIf { keyGlassFor === bmp }
-                    ?: BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also { keyGlassShader = it; keyGlassFor = bmp })
-                    .apply { setLocalMatrix(keyGlassMatrix) }
+            val glassShader: Shader = if (bmp != null && !bmp.isRecycled && keyToWindow.invert(keyGlassMatrix)) {
+                val fromBmp = if (g.fadeProgress >= 0f) g.fadeFromBitmap?.takeIf { !it.isRecycled } else null
+                if (fromBmp != null) {
+                    keyFromGlassMatrix.set(keyGlassMatrix)
+                    keyGlassMatrix.preScale(g.scale, g.scale)
+                    keyFromGlassMatrix.preScale(g.fadeFromScale, g.fadeFromScale)
+                    val ts = (keyGlassShader?.takeIf { keyGlassFor === bmp }
+                        ?: BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also { keyGlassShader = it; keyGlassFor = bmp })
+                        .apply { setLocalMatrix(keyGlassMatrix) }
+                    val fs = (keyFromGlassShader?.takeIf { keyFromGlassFor === fromBmp }
+                        ?: BitmapShader(fromBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also { keyFromGlassShader = it; keyFromGlassFor = fromBmp })
+                        .apply { setLocalMatrix(keyFromGlassMatrix) }
+                    (keyMixShader ?: RuntimeShader(ColourKey.GLASS_MIX_AGSL).also { keyMixShader = it }).apply {
+                        setInputShader("from", fs)
+                        setInputShader("to", ts)
+                        setFloatUniform("t", g.fadeProgress)
+                    }
+                } else {
+                    keyGlassMatrix.preScale(g.scale, g.scale)                 // glass pixels → window → this view
+                    (keyGlassShader?.takeIf { keyGlassFor === bmp }
+                        ?: BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).also { keyGlassShader = it; keyGlassFor = bmp })
+                        .apply { setLocalMatrix(keyGlassMatrix) }
+                }
             } else ColourKey.NO_GLASS
             sh.setInputShader("glass", glassShader)
             sh.setFloatUniform("key", android.graphics.Color.red(key) / 255f, android.graphics.Color.green(key) / 255f,
                 android.graphics.Color.blue(key) / 255f, android.graphics.Color.alpha(key) / 255f)
             sh.setFloatUniform("inner", android.graphics.Color.red(inner) / 255f, android.graphics.Color.green(inner) / 255f,
                 android.graphics.Color.blue(inner) / 255f, android.graphics.Color.alpha(inner) / 255f)
+            ColourKey.setTint(sh, tint)
             sh.setFloatUniform("opacity", backgroundOpacity)
             sh.setFloatUniform("hasGlass", if (glassShader === ColourKey.NO_GLASS) 0f else 1f)
             setRenderEffect(RenderEffect.createRuntimeShaderEffect(sh, "content"))
@@ -610,18 +704,21 @@ class WidgetManager(private val activity: Activity) {
             val depth = if (clearInner) height else (ColourKey.DEPTH_DP * resources.displayMetrics.density).toInt().coerceIn(8, height)
             val x = width / 2
             return try {
+                // Record only the 1 px middle column instead of the full widget width (~1000× smaller GPU readback).
                 val pic = android.graphics.Picture()
-                val c = pic.beginRecording(width, depth)
-                c.clipRect(x, 0, x + 1, depth)
-                c.translate(root.left.toFloat(), root.top.toFloat())
+                val c = pic.beginRecording(1, depth)
+                c.translate(root.left - x.toFloat(), root.top.toFloat())
                 root.draw(c)
                 pic.endRecording()
-                val hw = Bitmap.createBitmap(pic, width, depth, Bitmap.Config.HARDWARE)
-                val col = hw.copy(Bitmap.Config.ARGB_8888, false)
+                val hw = Bitmap.createBitmap(pic, 1, depth, Bitmap.Config.HARDWARE)
+                val column = hw.copy(Bitmap.Config.ARGB_8888, false)
                 hw.recycle()
-                val column = Bitmap.createBitmap(col, x, 0, 1, depth)
-                val key = firstSolid(column) ?: return null
-                key to if (clearInner) innerSolid(column, key) else 0
+                try {
+                    val key = firstSolid(column) ?: return null
+                    key to if (clearInner) innerSolid(column, key) else 0
+                } finally {
+                    column.recycle()
+                }
             } catch (e: Exception) {
                 android.util.Log.w("OneUiHome", "widget colour key read failed", e)
                 null
@@ -735,8 +832,33 @@ class WidgetManager(private val activity: Activity) {
             return dr * dr + dg * dg + db * db > 6 * 6
         }
 
+        fun setTint(shader: RuntimeShader, color: Int) {
+            val a = Color.alpha(color) / 255f
+            shader.setFloatUniform("tint", Color.red(color) * a / 255f, Color.green(color) * a / 255f,
+                Color.blue(color) * a / 255f, a)
+        }
+
         val NO_GLASS = BitmapShader(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
 
+        const val GLASS_MIX_AGSL = """
+            uniform shader from;
+            uniform shader to;
+            uniform float t;
+            half4 main(float2 p) {
+                return mix(from.eval(p), to.eval(p), t);
+            }
+        """
+
+        /**
+         * Colour unmixing, not a cut-out: each pixel near the background is split into its background part and its
+         * own (text, icon) part, and only the background part is swapped for the glass. A letter's soft edge is part
+         * text, part card colour; keying only pixels close to the card left those edges as a rim of the old card
+         * colour round every letter (2026-12-10, "text masking sucks").
+         *
+         * Optimized two-stage neighborhood: solid background pixels (own0 <= 0.015) exit immediately with 0 taps
+         * (~80% of widget area), interior foreground pixels exit after the 8-tap 3×3 ring, and only true edge pixels
+         * touch the outer 12 taps of the 5×5 diamond.
+         */
         const val AGSL = """
             uniform shader content;
             uniform shader glass;
@@ -744,26 +866,91 @@ class WidgetManager(private val activity: Activity) {
             uniform float4 inner;
             uniform float opacity;
             uniform float hasGlass;
+            uniform float4 tint;
+
+            // the nearest background colour: the key, or with an inner card, anywhere between the two (a card's
+            // anti-aliased edge blends them)
+            float3 nearestBg(float3 u) {
+                if (inner.a > 0.9) {
+                    float3 e = inner.rgb - key.rgb;
+                    float t = clamp(dot(u - key.rgb, e) / dot(e, e), 0.0, 1.0);
+                    return key.rgb + e * t;
+                }
+                return key.rgb;
+            }
 
             half4 main(float2 p) {
                 half4 c = content.eval(p);
                 if (key.a < 0.9 || c.a < 0.004) return c;
                 float3 u = float3(c.rgb) / float(c.a);       // unpremultiplied
-                // the nearest background colour: the key, or with an inner card, anywhere between the two (its
-                // anti-aliased edge blends them, and would otherwise stay as an outline)
-                float t = 0.0;
-                if (inner.a > 0.9) {
-                    float3 e = inner.rgb - key.rgb;
-                    t = clamp(dot(u - key.rgb, e) / dot(e, e), 0.0, 1.0);
+                float3 k0 = nearestBg(u);
+                float own0 = distance(u, k0);
+                // Fast path 1: solid background pixel (~80% of widget) needs zero neighbor fetches.
+                if (own0 <= 0.015) {
+                    half4 g = hasGlass > 0.5 ? glass.eval(p) : half4(0.0);
+                    g = half4(tint) + g * (1.0 - tint.a);
+                    half4 bgk = half4(half3(k0), 1.0) * opacity + g * (1.0 - opacity);
+                    return bgk * c.a;
                 }
-                float3 k = mix(key.rgb, inner.rgb, t);
-                // how close this pixel is to it
-                float w = 1.0 - smoothstep(0.015, 0.08, distance(u, k));
+                float3 bg = k0;
+                float bd = own0;                             // most background-like nearby: the local background
+                float3 fg = u;
+                float fd = own0;                             // least background-like nearby: the local text colour
+                // Stage 1: immediate 3×3 ring (8 taps).
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        if (dx == 0 && dy == 0) continue;
+                        half4 n = content.eval(p + float2(float(dx), float(dy)));
+                        if (n.a < 0.5) continue;
+                        float3 v = float3(n.rgb) / float(n.a);
+                        float3 b = nearestBg(v);
+                        float d = distance(v, b);
+                        if (d < bd) { bd = d; bg = b; }
+                        if (d > fd) { fd = d; fg = v; }
+                    }
+                }
+                // Fast path 2: interior foreground pixel surrounded on all 8 sides by non-background.
+                if (own0 > 0.08 && bd > 0.08) return c;
+                // Stage 2: outer 12 taps of 5×5 diamond only when we still need a cleaner local bg or fg.
+                if (bd >= 0.02 || fd < 0.08) {
+                    for (int dy = -2; dy <= 2; dy++) {
+                        for (int dx = -2; dx <= 2; dx++) {
+                            int ax = dx < 0 ? -dx : dx;
+                            int ay = dy < 0 ? -dy : dy;
+                            if ((ax <= 1 && ay <= 1) || (ax == 2 && ay == 2)) continue;
+                            half4 n = content.eval(p + float2(float(dx), float(dy)));
+                            if (n.a < 0.5) continue;
+                            float3 v = float3(n.rgb) / float(n.a);
+                            float3 b = nearestBg(v);
+                            float d = distance(v, b);
+                            if (d < bd) { bd = d; bg = b; }
+                            if (d > fd) { fd = d; fg = v; }
+                        }
+                    }
+                }
+                if (bd > 0.08 && own0 > 0.08) return c;      // no background close by (inside an icon, big digits)
                 half4 g = hasGlass > 0.5 ? glass.eval(p) : half4(0.0);
-                half4 bg = half4(half3(k), 1.0) * opacity + g * (1.0 - opacity);
-                return mix(c, bg * c.a, w);
+                g = half4(tint) + g * (1.0 - tint.a);
+                // (text means clearly off the background colours: a card's white next to the background is not)
+                if (bd < 0.02 && fd >= 0.08) {
+                    // the true background is right here: unmix along background → text colour. A pixel off that
+                    // line (a lighter button, a coloured icon) is no blend of the two, and keeps its colour; one on
+                    // the background colours (a card's edge) is background, whatever is near it.
+                    float3 e = fg - bg;
+                    float t = clamp(dot(u - bg, e) / dot(e, e), 0.0, 1.0);
+                    float perp = distance(u, bg + e * t);
+                    float a = min(max(t, smoothstep(0.015, 0.08, perp)), smoothstep(0.015, 0.08, own0));
+                    half4 bgOut = half4(half3(bg), 1.0) * opacity + g * (1.0 - opacity);
+                    float3 rgb = max(u - (1.0 - a) * bg + (1.0 - a) * float3(bgOut.rgb), float3(0.0));
+                    return half4(half3(rgb), half(a + (1.0 - a) * float(bgOut.a))) * c.a;
+                }
+                // otherwise as before: colours near the background blend over by how near they are
+                float w = 1.0 - smoothstep(0.015, 0.08, own0);
+                half4 bgk = half4(half3(k0), 1.0) * opacity + g * (1.0 - opacity);
+                return mix(c, bgk * c.a, w);
             }
         """
+
 
         /** Software equivalent of [AGSL] for offscreen software canvases (Recent wallpapers / Wallpaper & style). */
         fun shadeSoftware(
@@ -773,6 +960,7 @@ class WidgetManager(private val activity: Activity) {
             keyColor: Int,
             keyInner: Int,
             opacity: Float,
+            tint: Int,
             glassBmp: Bitmap?,
             glassScale: Float,
             toWindow: Matrix,
@@ -806,28 +994,80 @@ class WidgetManager(private val activity: Activity) {
             val m00 = mv[Matrix.MSCALE_X]; val m01 = mv[Matrix.MSKEW_X]; val m02 = mv[Matrix.MTRANS_X]
             val m10 = mv[Matrix.MSKEW_Y]; val m11 = mv[Matrix.MSCALE_Y]; val m12 = mv[Matrix.MTRANS_Y]
             val invOp = 1f - opacity
+            val ta = Color.alpha(tint) / 255f
+            val tr = Color.red(tint) * ta / 255f
+            val tg = Color.green(tint) * ta / 255f
+            val tb = Color.blue(tint) * ta / 255f
 
+            val out = px.copyOf()
+            val nb = FloatArray(3)
+            /** Nearest background colour on the key–inner line to ([r], [g], [b]) into [nb]; returns the distance. */
+            fun nearest(r: Float, g: Float, b: Float): Float {
+                if (hasInner) {
+                    val t = (((r - kr) * er + (g - kg) * eg + (b - kb) * eb) / eLen2).coerceIn(0f, 1f)
+                    nb[0] = kr + er * t; nb[1] = kg + eg * t; nb[2] = kb + eb * t
+                } else { nb[0] = kr; nb[1] = kg; nb[2] = kb }
+                val dr = r - nb[0]; val dg = g - nb[1]; val db = b - nb[2]
+                return kotlin.math.sqrt(dr * dr + dg * dg + db * db)
+            }
             for (y in 0 until h) {
                 val row = y * w
                 for (x in 0 until w) {
                     val c = px[row + x]
                     val ca = c ushr 24
                     if (ca == 0) continue
+                    val caF = ca / 255f
+                    // (unpremultiplied already: Bitmap pixels are straight ARGB)
                     val ur = ((c shr 16) and 0xFF) / 255f
                     val ug = ((c shr 8) and 0xFF) / 255f
                     val ub = (c and 0xFF) / 255f
-                    val mr: Float; val mg: Float; val mb: Float
-                    if (hasInner) {
-                        val t = (((ur - kr) * er + (ug - kg) * eg + (ub - kb) * eb) / eLen2).coerceIn(0f, 1f)
-                        mr = kr + er * t; mg = kg + eg * t; mb = kb + eb * t
-                    } else {
-                        mr = kr; mg = kg; mb = kb
+                    val k0d = nearest(ur, ug, ub)
+                    val k0r = nb[0]; val k0g = nb[1]; val k0b = nb[2]
+                    var bd = k0d
+                    var mr = k0r; var mg = k0g; var mb = k0b
+                    var fd = k0d
+                    var fr = ur; var fgc = ug; var fb = ub
+                    if (k0d > 0.015f) {
+                        for (dy in -1..1) {
+                            val yy = y + dy
+                            if (yy < 0 || yy >= h) continue
+                            for (dx in -1..1) {
+                                if (dx == 0 && dy == 0) continue
+                                val xx = x + dx
+                                if (xx < 0 || xx >= w) continue
+                                val n = px[yy * w + xx]
+                                if ((n ushr 24) < 128) continue
+                                val vr = ((n shr 16) and 0xFF) / 255f
+                                val vg = ((n shr 8) and 0xFF) / 255f
+                                val vb = (n and 0xFF) / 255f
+                                val d = nearest(vr, vg, vb)
+                                if (d < bd) { bd = d; mr = nb[0]; mg = nb[1]; mb = nb[2] }
+                                if (d > fd) { fd = d; fr = vr; fgc = vg; fb = vb }
+                            }
+                        }
+                        if (k0d > 0.08f && bd > 0.08f) continue
+                        if (bd >= 0.02f || fd < 0.08f) {
+                            for (dy in -2..2) {
+                                val yy = y + dy
+                                if (yy < 0 || yy >= h) continue
+                                for (dx in -2..2) {
+                                    val ax = kotlin.math.abs(dx); val ay = kotlin.math.abs(dy)
+                                    if ((ax <= 1 && ay <= 1) || (ax == 2 && ay == 2)) continue
+                                    val xx = x + dx
+                                    if (xx < 0 || xx >= w) continue
+                                    val n = px[yy * w + xx]
+                                    if ((n ushr 24) < 128) continue
+                                    val vr = ((n shr 16) and 0xFF) / 255f
+                                    val vg = ((n shr 8) and 0xFF) / 255f
+                                    val vb = (n and 0xFF) / 255f
+                                    val d = nearest(vr, vg, vb)
+                                    if (d < bd) { bd = d; mr = nb[0]; mg = nb[1]; mb = nb[2] }
+                                    if (d > fd) { fd = d; fr = vr; fgc = vg; fb = vb }
+                                }
+                            }
+                        }
                     }
-                    val dr = ur - mr; val dg = ug - mg; val db = ub - mb
-                    val dist = kotlin.math.sqrt(dr * dr + dg * dg + db * db)
-                    if (dist >= 0.08f) continue
-                    val s = ((dist - 0.015f) / (0.08f - 0.015f)).coerceIn(0f, 1f)
-                    val weight = 1f - s * s * (3f - 2f * s)
+                    if (bd > 0.08f && k0d > 0.08f) continue
                     var gr = 0f; var gg = 0f; var gb = 0f
                     if (gpx != null) {
                         val gx = (m00 * x + m01 * y + m02).toInt().coerceIn(0, gw - 1)
@@ -837,28 +1077,43 @@ class WidgetManager(private val activity: Activity) {
                         gg = ((gp shr 8) and 0xFF) / 255f
                         gb = (gp and 0xFF) / 255f
                     }
-                    val caF = ca / 255f
-                    val bgR = mr * opacity + gr * invOp
-                    val bgG = mg * opacity + gg * invOp
-                    val bgB = mb * opacity + gb * invOp
-                    val bgA = if (hasGlass) 1f else opacity
-                    val invW = 1f - weight
-                    val outA = caF * (invW + bgA * weight)
-                    if (outA < 0.004f) {
-                        px[row + x] = 0
+                    gr = tr + gr * (1f - ta)
+                    gg = tg + gg * (1f - ta)
+                    gb = tb + gb * (1f - ta)
+                    val bgA = if (hasGlass) 1f else opacity + ta * invOp
+                    val sr = fr - mr; val sg = fgc - mg; val sb = fb - mb
+                    val span = kotlin.math.sqrt(sr * sr + sg * sg + sb * sb)
+                    fun smooth(v: Float): Float { val q = ((v - 0.015f) / (0.08f - 0.015f)).coerceIn(0f, 1f); return q * q * (3f - 2f * q) }
+                    val pr: Float; val pg: Float; val pb: Float; val al: Float
+                    if (bd < 0.02f && fd >= 0.08f && span > 1e-4f) {
+                        // unmix along background → text colour; off-line colours keep theirs, background colours
+                        // (a card's edge) are background (see [AGSL])
+                        val t = (((ur - mr) * sr + (ug - mg) * sg + (ub - mb) * sb) / (span * span)).coerceIn(0f, 1f)
+                        val qr = ur - (mr + sr * t); val qg = ug - (mg + sg * t); val qb = ub - (mb + sb * t)
+                        val a = minOf(maxOf(t, smooth(kotlin.math.sqrt(qr * qr + qg * qg + qb * qb))), smooth(k0d))
+                        val ia = 1f - a
+                        pr = (ur - ia * mr + ia * (mr * opacity + gr * invOp)).coerceAtLeast(0f)
+                        pg = (ug - ia * mg + ia * (mg * opacity + gg * invOp)).coerceAtLeast(0f)
+                        pb = (ub - ia * mb + ia * (mb * opacity + gb * invOp)).coerceAtLeast(0f)
+                        al = a + ia * bgA
                     } else {
-                        val outR = (ur * caF * invW + bgR * caF * weight) / outA
-                        val outG = (ug * caF * invW + bgG * caF * weight) / outA
-                        val outB = (ub * caF * invW + bgB * caF * weight) / outA
-                        val aI = (outA * 255f + 0.5f).toInt().coerceIn(0, 255)
-                        val rI = (outR * 255f + 0.5f).toInt().coerceIn(0, 255)
-                        val gI = (outG * 255f + 0.5f).toInt().coerceIn(0, 255)
-                        val bI = (outB * 255f + 0.5f).toInt().coerceIn(0, 255)
-                        px[row + x] = (aI shl 24) or (rI shl 16) or (gI shl 8) or bI
+                        val a = smooth(k0d)
+                        val ia = 1f - a
+                        pr = a * ur + ia * (k0r * opacity + gr * invOp)
+                        pg = a * ug + ia * (k0g * opacity + gg * invOp)
+                        pb = a * ub + ia * (k0b * opacity + gb * invOp)
+                        al = a + ia * bgA
                     }
+                    val outA = al * caF
+                    if (outA < 0.004f) { out[row + x] = 0; continue }
+                    val aI = (outA * 255f + 0.5f).toInt().coerceIn(0, 255)
+                    val rI = (pr / al * 255f + 0.5f).toInt().coerceIn(0, 255)
+                    val gI = (pg / al * 255f + 0.5f).toInt().coerceIn(0, 255)
+                    val bI = (pb / al * 255f + 0.5f).toInt().coerceIn(0, 255)
+                    out[row + x] = (aI shl 24) or (rI shl 16) or (gI shl 8) or bI
                 }
             }
-            return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(px, 0, w, 0, 0, w, h) }
+            return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply { setPixels(out, 0, w, 0, 0, w, h) }
         }
     }
 
@@ -873,15 +1128,21 @@ class WidgetManager(private val activity: Activity) {
         private val toWindow = Matrix()
         private val drawnAt = Matrix()
         private var drawnBitmap: Bitmap? = null
+        private var drawnFadeVer = -1
         private val glassPaint = GlassPaint().apply { paint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN) }
 
+        private val veil = Paint()
+        /** False if a RemoteViews update replaced this wrapper on [owner]. */
+        fun isStillAttached(): Boolean = (if (owner is ImageView) owner.drawable else owner.background) === this
+
         /** Redraws when the style changed, the glass was rebuilt, or the widget moved on screen. */
-        fun update(opacity: Float, glass: WidgetGlass?) {
-            var dirty = opacity != this.opacity || glass !== this.glass
+        fun update(opacity: Float, glass: WidgetGlass?, tint: Int) {
+            var dirty = opacity != this.opacity || glass !== this.glass || tint != veil.color
+            veil.color = tint
             this.opacity = opacity; this.glass = glass
             if (glass != null) {
                 locate(toWindow)
-                if (toWindow != drawnAt || glass.bitmap !== drawnBitmap) dirty = true
+                if (toWindow != drawnAt || glass.bitmap !== drawnBitmap || glass.fadeVersion != drawnFadeVer) dirty = true
             }
             if (dirty) invalidateSelf()
         }
@@ -901,12 +1162,20 @@ class WidgetManager(private val activity: Activity) {
         override fun draw(canvas: Canvas) {
             val l = bounds.left.toFloat(); val t = bounds.top.toFloat()
             val r = bounds.right.toFloat(); val b = bounds.bottom.toFloat()
-            if (!GlassPaint.overrideActive) drawnBitmap = glass?.bitmap
+            if (!GlassPaint.overrideActive) {
+                drawnBitmap = glass?.bitmap
+                drawnFadeVer = glass?.fadeVersion ?: -1
+            }
             locate(drawnAt)
-            if (glassPaint.aim(glass, drawnAt)) {
+            val hasGlass = glassPaint.aim(glass, drawnAt, canvas.isHardwareAccelerated)
+            if (hasGlass || veil.color != 0) {
                 val sc = canvas.saveLayer(l, t, r, b, null)
                 super.draw(canvas)                                       // the mask: the background itself
-                canvas.drawRect(l, t, r, b, glassPaint.paint)
+                if (hasGlass) canvas.drawRect(l, t, r, b, glassPaint.paint)
+                if (veil.color != 0) {
+                    veil.blendMode = if (hasGlass) android.graphics.BlendMode.SRC_ATOP else android.graphics.BlendMode.SRC_IN
+                    canvas.drawRect(l, t, r, b, veil)
+                }
                 canvas.restoreToCount(sc)
             }
             if (opacity <= 0f) return

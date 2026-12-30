@@ -10,19 +10,14 @@ import android.view.animation.PathInterpolator
 object Easing {
     /** One UI "basic" curve: popups, items, task list. */
     val BASIC: Interpolator = PathInterpolator(0.22f, 0.25f, 0f, 1f)
-    val BASIC_05: Interpolator = PathInterpolator(0.22f, 0.5f, 0f, 1f)
 
     val SINE_IN_OUT_33: Interpolator = PathInterpolator(0.33f, 0f, 0.67f, 1f)
-    val SINE_IN_OUT_60: Interpolator = PathInterpolator(0.33f, 0f, 0.4f, 1f)
     val SINE_IN_OUT_70: Interpolator = PathInterpolator(0.33f, 0f, 0.3f, 1f)
     val SINE_IN_OUT_80: Interpolator = PathInterpolator(0.33f, 0f, 0.2f, 1f)
     val SINE_IN_OUT_90: Interpolator = PathInterpolator(0.33f, 0f, 0.1f, 1f)
-    val SINE_OUT_60: Interpolator = PathInterpolator(0.17f, 0.17f, 0.4f, 1f)
     val SINE_OUT_70: Interpolator = PathInterpolator(0.17f, 0.17f, 0.3f, 1f)
-    val SINE_OUT_80: Interpolator = PathInterpolator(0.17f, 0.17f, 0.2f, 1f)
     val SINE_OUT_90: Interpolator = PathInterpolator(0.17f, 0.17f, 0.1f, 1f)
     val SINE_IN_70: Interpolator = PathInterpolator(0.7f, 0f, 0.83f, 0.83f)
-    val EASE_IN_OUT: Interpolator = PathInterpolator(0.42f, 0f, 0.58f, 1f)
 
     /** InsetsController.SYNC_IME_INTERPOLATOR (285 ms): the soft keyboard's own show / hide curve. */
     val IME: Interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
@@ -34,20 +29,8 @@ object Easing {
     /** Folder panel morph + preview icon flight (N5.a.b). */
     val FOLDER: Interpolator = PathInterpolator(0.17f, 0.34f, 0.3f, 1f)
 
-    /** HighEndOpenParams. */
-    val APP_OPEN_WINDOW: Interpolator = PathInterpolator(0.2f, 0.94f, 0.05f, 1f)
-    val APP_OPEN_HOME: Interpolator = PathInterpolator(0.4f, 0f, 0f, 1f)
-    val APP_OPEN_WALLPAPER: Interpolator = PathInterpolator(0.05f, 0.3f, 0f, 1f)
-
     /** HighEndCloseParams. */
     val APP_CLOSE_POSITION: Interpolator = PathInterpolator(0.33f, 0f, 0.1f, 1f)
-    val APP_CLOSE_WINDOW_ALPHA: Interpolator = PathInterpolator(0.83f, -0.32f, 0.02f, 1.36f)
-
-    /** Blur forward / reverse used by app transitions. */
-    val BLUR_FORWARD: Interpolator = PathInterpolator(0f, 0.6f, 0.4f, 1f)
-    val BLUR_REVERSE: Interpolator = PathInterpolator(0.75f, 0f, 1f, 0.8f)
-
-    val ICON_DIM: Interpolator = PathInterpolator(0.25f, 0.3f, 0f, 1f)
 
     /** 8.5 touch ripple – overshoots. */
     val RIPPLE: Interpolator = PathInterpolator(0.807f, 0.586f, 0.266f, 1.628f)
@@ -87,29 +70,13 @@ object Easing {
         }
     }
 
-    fun clampToProgress(i: Interpolator, lower: Float, upper: Float): Interpolator = Interpolator { p ->
-        when {
-            p < lower -> 0f
-            p > upper -> 1f
-            else -> i.getInterpolation((p - lower) / (upper - lower))
-        }
-    }
-
     fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 }
 
 /** Spring constants from One UI Home (spec §6). Damping is a damping ratio. */
 object Springs {
-    const val CELL_SCALE_STIFFNESS = 200f
-    const val CELL_SCALE_DAMPING = 0.78f
     const val PAGE_EDIT_ENTER_STIFFNESS = 225f
     const val PAGE_EDIT_ENTER_DAMPING = 0.67f
     const val PAGE_EDIT_EXIT_STIFFNESS = 360f
     const val PAGE_EDIT_EXIT_DAMPING = 0.99f
-    const val ICON_MOVE_STIFFNESS = 140f
-    const val ICON_MOVE_DAMPING = 0.82f
-    const val ICON_SCALE_STIFFNESS = 260f
-    const val ICON_SCALE_DAMPING = 0.96f
-    const val FOLDER_ICON_STIFFNESS = 200f
-    const val FOLDER_ICON_DAMPING = 0.6f
 }

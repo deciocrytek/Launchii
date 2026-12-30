@@ -23,6 +23,15 @@ class WidgetGlass {
     /** Crisp low-blur optical copy for Liquid Crystal large folders (no heavy tone curve). */
     var crystalBitmap: Bitmap? = null; private set
     var crystalScale = 1f; private set
+    /** Previous blurred copies being crossfaded out on the GPU during a wallpaper change (null at rest). */
+    var fadeFromBitmap: Bitmap? = null; private set
+    var fadeFromScale = 1f; private set
+    var fadeFromCrystal: Bitmap? = null; private set
+    var fadeFromCrystalScale = 1f; private set
+    /** 0..1 crossfade blend (0 = old, 1 = new), or -1f when not crossfading. */
+    var fadeProgress = -1f; private set
+    /** Incremented on every glass change and every crossfade frame so widgets know to redraw. */
+    var fadeVersion = 0; private set
     /** Widgets drawing the glass, redrawn when it changes. */
     val views = HashSet<View>()
 
@@ -39,6 +48,15 @@ class WidgetGlass {
      * draw Home themselves (the Wallpaper and style preview).
      */
     fun rebuild(full: Bitmap) = build(full.width, full.height, true) { WallpaperLayer.drawFramed(it, full); true }
+
+    /**
+     * Main thread: immediately publishes pre-blurred glass bitmaps from [WallpaperHistory]'s Space warm cache
+     * (0 ms blur, synchronized directly with [LiveWallpaper.crossfadeTo]).
+     */
+    fun publishPrepared(b: Bitmap, s: Float, c: Bitmap, cs: Float) {
+        val gen = ++generation
+        publish(gen, b, s, c, cs)
+    }
 
     private fun build(w: Int, h: Int, available: Boolean, draw: (Canvas) -> Boolean) {
         val gen = ++generation
@@ -63,19 +81,21 @@ class WidgetGlass {
     private fun publish(gen: Int, b: Bitmap?, s: Float, c: Bitmap?, cs: Float) {
         if (gen != generation) return
         val armed = fadeArmedAt != 0L && android.os.SystemClock.uptimeMillis() - fadeArmedAt < FADE_ARM_MS
-        // the glass the views show right now (a mid-fade mix included) is what fades out
         val shownB = bitmap; val shownC = crystalBitmap
-        if (armed && b != null && shownB != null) {
-            if (fadeTo == null) {
-                fadeFrom = shownB.copyFor(); fadeFromCrystal = shownC?.copyFor()
-                fadePublishedAt = android.os.SystemClock.uptimeMillis()
-            }
-            fadeTo = b; fadeToCrystal = c
-            scale = s; crystalScale = cs
+        val shownS = scale; val shownCS = crystalScale
+        if (armed && b != null && shownB != null && b !== shownB) {
+            // Snapshot the current glass as the outgoing half of the GPU crossfade (no CPU copy or mix bitmap).
+            fadeFromBitmap = shownB; fadeFromScale = shownS
+            fadeFromCrystal = shownC; fadeFromCrystalScale = shownCS
+            bitmap = b; scale = s
+            crystalBitmap = c; crystalScale = cs
+            fadePublishedAt = android.os.SystemClock.uptimeMillis()
+            fadeProgress = 0f
+            fadeVersion++
             main.removeCallbacks(fadeTimeout)
             choreographer.removeFrameCallback(fadeFrame)
             choreographer.postFrameCallback(fadeFrame)
-            // the wallpaper was holding its crossfade for this: both start now
+            // the wallpaper was holding its crossfade for this: both start now (no-op if direct crossfade already started)
             LiveWallpaper.startCrossfade()
             stepFade()
             return
@@ -83,24 +103,16 @@ class WidgetGlass {
         endFade()
         bitmap = b; scale = s
         crystalBitmap = c; crystalScale = cs
+        fadeVersion++
         views.forEach { it.invalidate() }
         if (armed) LiveWallpaper.startCrossfade()
     }
 
-    // ---- Crossfade to a picked recent wallpaper (0.267): old glass → new on the wallpaper's own clock ----
+    // ---- Crossfade to a picked recent wallpaper (0.267): old glass → new on the wallpaper's own clock (GPU-blended) ----
 
     /** Uptime [armFade] was called, 0 when not armed. */
     private var fadeArmedAt = 0L
-    private var fadeFrom: Bitmap? = null
-    private var fadeFromCrystal: Bitmap? = null
-    private var fadeTo: Bitmap? = null
-    private var fadeToCrystal: Bitmap? = null
     private var fadePublishedAt = 0L
-    /** Two mixes each, alternated, so views see a new bitmap every frame and redraw (they compare identity). */
-    private val mixes = arrayOfNulls<Bitmap>(2)
-    private val crystalMixes = arrayOfNulls<Bitmap>(2)
-    private var mixIndex = 0
-    private val mixPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val choreographer by lazy { android.view.Choreographer.getInstance() }
     private val fadeFrame: android.view.Choreographer.FrameCallback = object : android.view.Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) { if (stepFade()) choreographer.postFrameCallback(this) }
@@ -108,7 +120,7 @@ class WidgetGlass {
     private val fadeTimeout = Runnable { fadeArmedAt = 0L }
 
     /**
-     * Main thread: the next rebuild (a recent wallpaper just picked) fades from the current glass to the new one
+     * Main thread: the next rebuild (a recent wallpaper or Space switch) fades from the current glass to the new one
      * in step with the live wallpaper's crossfade, instead of switching at once.
      */
     fun armFade() {
@@ -117,10 +129,13 @@ class WidgetGlass {
         main.postDelayed(fadeTimeout, FADE_ARM_MS)
     }
 
-    /** Draws this frame's mix and publishes it; false once the fade is over. */
+    /** Advances the GPU crossfade blend factor on the wallpaper's clock; false once the fade is over. */
     private fun stepFade(): Boolean {
-        val to = fadeTo ?: return false
-        val from = fadeFrom
+        val from = fadeFromBitmap
+        if (bitmap == null || from == null) {
+            endFade()
+            return false
+        }
         val now = android.os.SystemClock.uptimeMillis()
         val liveAt = LiveWallpaper.crossfadeStartedAt
         val start = when {
@@ -131,56 +146,33 @@ class WidgetGlass {
             // an image wallpaper (the system changes it): from when the new glass arrived
             else -> fadePublishedAt
         }
-        val p = ((now - start) / LiveWallpaper.CROSSFADE_MS.toFloat()).coerceIn(0f, 1f)
-        if (p >= 1f || from == null) {
-            bitmap = to; crystalBitmap = fadeToCrystal
+        val dur = LiveWallpaper.crossfadeDurationMs.toFloat().coerceAtLeast(1f)
+        val p = ((now - start) / dur).coerceIn(0f, 1f)
+        if (p >= 1f) {
             endFade()
+            fadeVersion++
+            // Final invalidation hits all registered views (including off-screen/Apps) once.
             views.forEach { it.invalidate() }
             return false
         }
-        val e = com.oneuiclone.home.motion.Easing.SINE_IN_OUT_33.getInterpolation(p)
-        mixIndex = 1 - mixIndex
-        bitmap = mix(mixes, from, to, e)
-        crystalBitmap = fadeToCrystal?.let { tc -> fadeFromCrystal?.let { fc -> mix(crystalMixes, fc, tc, e) } ?: tc }
-        views.forEach { it.invalidate() }
+        val interp = if (LiveWallpaper.crossfadeStandardCurve) com.oneuiclone.home.motion.Easing.STANDARD
+            else com.oneuiclone.home.motion.Easing.SINE_IN_OUT_33
+        fadeProgress = interp.getInterpolation(p)
+        fadeVersion++
+        // Mid-fade frames only invalidate views actually visible on screen (skips 100+ hidden Apps icons).
+        for (v in views) if (GlassMoves.showing(v)) v.invalidate()
         return true
-    }
-
-    /** [to] with [from] fading off it (1 − [e]), as the live wallpaper draws its crossfade, into a reused bitmap. */
-    private fun mix(pool: Array<Bitmap?>, from: Bitmap, to: Bitmap, e: Float): Bitmap {
-        val m = pool[mixIndex]?.takeIf { it.width == to.width && it.height == to.height }
-            ?: Bitmap.createBitmap(to.width, to.height, Bitmap.Config.ARGB_8888).also { pool[mixIndex] = it }
-        val dst = android.graphics.Rect(0, 0, to.width, to.height)
-        val c = Canvas(m)
-        mixPaint.alpha = 255
-        c.drawBitmap(to, null, dst, mixPaint)
-        mixPaint.alpha = (255 * (1f - e)).toInt()
-        c.drawBitmap(from, null, dst, mixPaint)
-        return m
     }
 
     private fun endFade() {
         choreographer.removeFrameCallback(fadeFrame)
-        if (fadeTo != null) fadeArmedAt = 0L
-        fadeFrom = null; fadeFromCrystal = null; fadeTo = null; fadeToCrystal = null
-        dropMixes()
+        if (fadeFromBitmap != null) fadeArmedAt = 0L
+        fadeFromBitmap = null; fadeFromCrystal = null
+        fadeProgress = -1f
     }
 
-    /**
-     * Lets go of the reused mixes (made again by the next crossfade). Only the pools let go: a mix still shown keeps
-     * its own reference in [bitmap] until it's replaced, and [copyFor] then no longer counts it as one to draw over.
-     */
-    private fun dropMixes() {
-        mixes.fill(null); crystalMixes.fill(null)
-    }
-
-    /** Main thread (Activity.onTrimMemory): drops what rebuilds unseen — the crossfade's mixes, when none is running. */
-    fun onTrimMemory(@Suppress("UNUSED_PARAMETER") level: Int) {
-        if (fadeTo == null) dropMixes()
-    }
-
-    /** A copy when this is one of the reused mixes (it's about to be drawn over), else itself. */
-    private fun Bitmap.copyFor(): Bitmap = if (mixes.any { it === this } || crystalMixes.any { it === this }) copy(Bitmap.Config.ARGB_8888, false) else this
+    /** Main thread (Activity.onTrimMemory): nothing extra to drop now that crossfades blend directly on the GPU. */
+    fun onTrimMemory(@Suppress("UNUSED_PARAMETER") level: Int) {}
 
     fun destroy() { endFade(); io.shutdownNow() }
 

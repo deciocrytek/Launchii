@@ -9,14 +9,12 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import androidx.core.graphics.ColorUtils
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * Icon theme › Quiet Current ([IconFactory.LOOK_QUIET_CURRENT]): plate-less, single-hue icons built on Google's
@@ -362,7 +360,6 @@ internal object QuietCurrent {
             val y1 = cy + r * sin(midRad).toFloat()
             paint.shader = LinearGradient(x0, y0, x1, y1, intArrayOf(sec.c1, sec.c1, sec.c2), floatArrayOf(0f, 0.25f, 1f), Shader.TileMode.CLAMP)
             val a0r = Math.toRadians(sec.a0.toDouble())
-            val a1r = Math.toRadians(sec.a1.toDouble())
             val k0r = Math.toRadians((sec.a0 + 60f).toDouble())
             val k1r = Math.toRadians((sec.a1 + 60f).toDouble())
             val path = Path().apply {

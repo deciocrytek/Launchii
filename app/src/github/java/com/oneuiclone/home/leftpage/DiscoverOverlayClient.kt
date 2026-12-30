@@ -68,9 +68,6 @@ class DiscoverOverlayClient(
         fun installedBridgePackage(context: Context): String? =
             BRIDGE_CANDIDATES.firstOrNull { hasOverlayService(context, it) }
 
-        fun isLaunchiiCompanionInstalled(context: Context): Boolean =
-            isPackageInstalled(context, LAUNCHII_COMPANION_PKG)
-
         private fun isPackageInstalled(context: Context, pkg: String): Boolean = try {
             context.packageManager.getPackageInfo(pkg, 0)
             true

@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Switch
@@ -73,6 +74,30 @@ abstract class OneUiPage : Activity() {
     }
 
     protected abstract fun build()
+
+    /** Render the policy shipped with this edition offline, including before permissions are granted. */
+    protected fun showPrivacyPolicy() {
+        val html = assets.open("privacy-policy.html").bufferedReader().use { it.readText() }
+        val body = html.substringAfter("<body>").substringBefore("</body>")
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setMessage(android.text.Html.fromHtml(body, android.text.Html.FROM_HTML_MODE_COMPACT))
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+        dialog.findViewById<TextView>(android.R.id.message)?.movementMethod =
+            android.text.method.LinkMovementMethod.getInstance()
+    }
+
+    /** A tick in the accent, for a status row that's done. */
+    protected fun tick() = ImageView(this).apply {
+        setImageDrawable(GlyphDrawable(Glyphs.CHECK, primary, dp(24f)))
+        layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f)).apply { marginStart = dp(12f) }
+    }
+
+    /** A status row: a tick when [ok], else an Allow pill that runs [fix]; tapping the row runs [onTap] (or [fix]). */
+    protected fun statusRow(title: String, summary: String, ok: Boolean, action: String = "Allow", fix: () -> Unit, onTap: (() -> Unit)? = null): LinearLayout {
+        val trailing = if (ok) tick() else pill(action, ghost = true)
+        return withIcon(row(title, summary, sub, trailing, if (ok) onTap else { { fix() } }), if (ok) Glyphs.CHECK else Glyphs.INFO)
+    }
 
     /** Rows by title, for [EXTRA_HIGHLIGHT]; [row] adds each, pages add other views with [register]. */
     private val rowsByTitle = HashMap<String, View>()

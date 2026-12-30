@@ -10,6 +10,15 @@ import java.io.File
 enum class Container { WORKSPACE, HOTSEAT, FOLDER }
 
 sealed class HomeItem {
+    companion object {
+        /**
+         * Grid cells per whole space each way on the Home in use: 1, or 2 with Allow subdivisions (0.352), where the
+         * grid is twice as fine and an app or folder spans 2×2 of its cells, so it keeps its size and can sit half a
+         * space over. Widgets keep their own spans in those cells.
+         */
+        @Volatile var unit = 1
+    }
+
     abstract val id: Long
     abstract var container: Container
     abstract var screen: Int
@@ -27,7 +36,10 @@ sealed class HomeItem {
         override var y: Int,
         var folderId: Long = -1,
         var rank: Int = 0,
-    ) : HomeItem()
+    ) : HomeItem() {
+        override val spanX: Int get() = unit
+        override val spanY: Int get() = unit
+    }
 
     data class Widget(
         override val id: Long,
@@ -39,6 +51,7 @@ sealed class HomeItem {
         override var y: Int,
         var sx: Int,
         var sy: Int,
+        val profileSerial: Long = -1,
     ) : HomeItem() {
         override val spanX: Int get() = sx
         override val spanY: Int get() = sy
@@ -55,20 +68,37 @@ sealed class HomeItem {
         var color: Int = 0,
         var large: Boolean = false,
     ) : HomeItem() {
-        override val spanX: Int get() = if (large) 2 else 1
-        override val spanY: Int get() = if (large) 2 else 1
+        override val spanX: Int get() = if (large) 2 * unit else unit
+        override val spanY: Int get() = if (large) 2 * unit else unit
     }
 }
 
 /** Workspace items + JSON persistence, and the first run's default layout ([createDefault]). */
-class WorkspaceModel(private val context: Context, private val repo: AppRepository) {
+class WorkspaceModel(private val context: Context, private val repo: AppRepository, val layoutId: Int = 0) {
 
-    private val file = File(context.filesDir, "workspace.json")
+    private val file = Layouts.file(context, layoutId)
     val items = ArrayList<HomeItem>()
     var pageCount = 1
     private var nextId = 1L
+    /** The grid the items' coordinates are in, as last saved: [HomeItem.unit] and whether the dock was hidden (see [adapt]). */
+    var unit = 1; private set
+    var dockHidden = false; private set
+
+    private var gridCols = 0
+    private var gridRows = 0
 
     fun newId() = nextId++
+
+    /** A restore can bring back an id above the counter from an older full-layout restore. */
+    fun applyRewind(layout: RewindLayout) {
+        items.clear()
+        items.addAll(layout.items)
+        pageCount = layout.pages
+        nextId = maxOf(nextId, (items.maxOfOrNull { it.id } ?: 0) + 1)
+        save()
+    }
+
+    fun currentLayout() = RewindLayout(items.map { it.detached() }, pageCount)
 
     fun appsInFolder(folderId: Long): List<HomeItem.App> =
         items.filterIsInstance<HomeItem.App>().filter { it.container == Container.FOLDER && it.folderId == folderId }.sortedBy { it.rank }
@@ -88,14 +118,21 @@ class WorkspaceModel(private val context: Context, private val repo: AppReposito
             .map { it.key }.toSet()
     }
 
-    fun itemsOn(container: Container, screen: Int): List<HomeItem> =
-        items.filter { it.container == container && (container == Container.HOTSEAT || it.screen == screen) }
-
-    /** First free [sx]×[sy] area on [screen], scanning rows top-down. */
-    fun findSpace(screen: Int, sx: Int, sy: Int, cols: Int, rows: Int): Pair<Int, Int>? {
+    /**
+     * First free [sx]×[sy] area on [screen], scanning rows top-down. With a finer grid ([HomeItem.unit] 2) whole spaces
+     * are tried first ([step]), then half ones.
+     */
+    fun findSpace(screen: Int, sx: Int, sy: Int, cols: Int, rows: Int, step: Int = HomeItem.unit): Pair<Int, Int>? {
+        if (step > 1) {
+            for (y in 0..rows - sy step step) for (x in 0..cols - sx step step) if (!isOccupied(screen, x, y, sx, sy)) return x to y
+        }
         for (y in 0..rows - sy) for (x in 0..cols - sx) if (!isOccupied(screen, x, y, sx, sy)) return x to y
         return null
     }
+
+    /** [isOccupied] for a placement the user chose (a drop, a resize, an undo): items may sit half a space apart. */
+    fun isBlocked(screen: Int, x: Int, y: Int, sx: Int, sy: Int, loose: Boolean, ignore: HomeItem? = null): Boolean =
+        items.any { it !== ignore && it.container == Container.WORKSPACE && it.screen == screen && blocks(x, y, sx, sy, loose, it) }
 
     fun isOccupied(screen: Int, x: Int, y: Int, sx: Int = 1, sy: Int = 1, ignore: HomeItem? = null): Boolean =
         items.any {
@@ -112,7 +149,7 @@ class WorkspaceModel(private val context: Context, private val repo: AppReposito
         private set
 
     /** Snapshots of earlier layouts (newest first), see [save] and [restore]. */
-    private val snapDir = File(context.filesDir, "layouts")
+    private val snapDir = Layouts.snapDir(context, layoutId)
     /** Item count of the file on disk, to notice a save that drops most of the layout. Written by [writer]. */
     @Volatile private var savedCount = -1
 
@@ -154,13 +191,17 @@ class WorkspaceModel(private val context: Context, private val repo: AppReposito
                 }
                 "widget" -> android.content.ComponentName.unflattenFromString(o.getString("p"))?.let {
                     list += HomeItem.Widget(o.getLong("id"), o.getInt("wid"), it, c, o.getInt("s"), o.getInt("x"), o.getInt("y"),
-                        o.getInt("sx"), o.getInt("sy"))
+                        o.getInt("sx"), o.getInt("sy"), o.optLong("profile", -1))
                 }
                 "folder" -> list += HomeItem.Folder(o.getLong("id"), o.getString("title"), c, o.getInt("s"),
                     o.getInt("x"), o.getInt("y"), o.optInt("color", 0), o.optBoolean("large", false))
             }
         }
+        gridCols = root.optInt("gridCols")
+        gridRows = root.optInt("gridRows")
         pageCount = root.optInt("pages", 1)
+        unit = root.optInt("unit", 1).coerceIn(1, 2)
+        dockHidden = root.optBoolean("dock", false)
         nextId = maxOf(root.optLong("nextId", 1), (list.maxOfOrNull { it.id } ?: 0) + 1)
         items.clear()
         items.addAll(list)
@@ -175,6 +216,10 @@ class WorkspaceModel(private val context: Context, private val repo: AppReposito
             android.util.Log.w("OneUiHome", "layout: save before load refused (${items.size} items)", Throwable())
             return
         }
+        if (!Layouts.exists(context, layoutId)) {
+            android.util.Log.w("OneUiHome", "layout: L$layoutId was deleted, not saved")
+            return
+        }
         val arr = JSONArray()
         for (it in items) {
             val o = JSONObject().put("id", it.id).put("c", it.container.name).put("s", it.screen).put("x", it.x).put("y", it.y)
@@ -182,19 +227,22 @@ class WorkspaceModel(private val context: Context, private val repo: AppReposito
                 is HomeItem.App -> o.put("t", "app").put("k", it.key.flatten()).put("f", it.folderId).put("r", it.rank)
                 is HomeItem.Folder -> o.put("t", "folder").put("title", it.title).put("color", it.color).put("large", it.large)
                 is HomeItem.Widget -> o.put("t", "widget").put("wid", it.appWidgetId).put("p", it.provider.flattenToString())
-                    .put("sx", it.sx).put("sy", it.sy)
+                    .put("sx", it.sx).put("sy", it.sy).put("profile", it.profileSerial)
             }
             arr.put(o)
         }
-        val root = JSONObject().put("pages", pageCount).put("nextId", nextId).put("items", arr)
-        // The JSON is made here (a consistent copy of items); the disk work (fsync, rename, hourly snapshot) used to
+        val root = JSONObject().put("pages", pageCount).put("nextId", nextId).put("unit", unit).put("dock", dockHidden).put("items", arr)
+            .put("gridCols", gridCols).put("gridRows", gridRows)
+        // The JSON is made here (a consistent copy of items); the disk work (fsync, rename, snapshot) used to
         // stall the frame a drop's animation starts on, so it goes to one writer thread, in order.
+        Layouts.invalidateCounts(layoutId)
         val bytes = root.toString().toByteArray()
         val count = items.size
         writer.execute { write(bytes, count) }
     }
 
     private fun write(bytes: ByteArray, count: Int) {
+        if (file.exists() && runCatching { file.readBytes().contentEquals(bytes) }.getOrDefault(false)) return
         snapshotBefore(count)
         val tmp = File(file.path + ".tmp")
         try {
@@ -209,23 +257,36 @@ class WorkspaceModel(private val context: Context, private val repo: AppReposito
         }
     }
 
-    /**
-     * Copies the file on disk into [snapDir] before it's replaced: at most once an hour as a matter of course, and
-     * always when the new layout has under half the items (whatever caused that, the old one can be restored).
-     */
+    /** Save the previous distinct revision on the same queue as writes, including rapid consecutive removals. */
     private fun snapshotBefore(newCount: Int) {
         if (!file.exists() || file.length() == 0L) return
-        val newest = snapshotFiles().firstOrNull()
-        val now = System.currentTimeMillis()
-        val big = savedCount >= 4 && newCount * 2 < savedCount
-        if (!big && newest != null && now - newest.lastModified() < 60 * 60 * 1000L) return
         try {
             snapDir.mkdirs()
-            file.copyTo(File(snapDir, "workspace-$now.json"), overwrite = true)
-            if (big) android.util.Log.w("OneUiHome", "layout: $savedCount → $newCount items, snapshot kept", Throwable())
+            val now = System.currentTimeMillis()
+            var stamp = now
+            while (File(snapDir, "workspace-$stamp.json").exists()) stamp++
+            val tmp = File(snapDir, "pending.tmp")
+            file.copyTo(tmp, overwrite = true)
+            if (!tmp.renameTo(File(snapDir, "workspace-$stamp.json"))) return
+            if (savedCount >= 4 && newCount * 2 < savedCount)
+                android.util.Log.w("OneUiHome", "layout: $savedCount → $newCount items, snapshot kept", Throwable())
             snapshotFiles().drop(MAX_SNAPSHOTS).forEach { it.delete() }
         } catch (e: Exception) {
             android.util.Log.w("OneUiHome", "layout: snapshot failed: $e")
+        }
+    }
+
+    /** Read after earlier writes, without parsing an old layout into the live model or changing its grid. */
+    fun readHistory(done: (List<RewindFrame>) -> Unit) {
+        writer.execute {
+            val result = snapshotFiles().mapNotNull { f ->
+                val old = WorkspaceModel(context, repo, layoutId)
+                if (!old.parse(f) || old.pageCount < 1 || old.items.distinctBy { it.id }.size != old.items.size)
+                    return@mapNotNull null
+                RewindFrame(f.nameWithoutExtension.removePrefix("workspace-").toLongOrNull() ?: f.lastModified(),
+                    old.items, old.pageCount, old.unit, old.gridCols, old.gridRows, old.dockHidden)
+            }
+            android.os.Handler(context.mainLooper).post { done(result) }
         }
     }
 
@@ -234,8 +295,8 @@ class WorkspaceModel(private val context: Context, private val repo: AppReposito
             ?.sortedByDescending { it.name.removePrefix("workspace-").removeSuffix(".json").toLongOrNull() ?: 0 }
             .orEmpty()
 
-    /** A saved earlier layout, for Settings › Restore Home screen layout. */
-    class Snapshot(val file: File, val time: Long, val apps: Int, val folders: Int, val widgets: Int)
+    /** A saved earlier layout of space [layoutId], for Settings › Restore Home screen layout. */
+    class Snapshot(val layoutId: Int, val file: File, val time: Long, val apps: Int, val folders: Int, val widgets: Int)
 
     fun snapshots(): List<Snapshot> = flush().let { snapshotFiles() }.mapNotNull { f ->
         try {
@@ -244,27 +305,133 @@ class WorkspaceModel(private val context: Context, private val repo: AppReposito
             for (i in 0 until arr.length()) when (arr.getJSONObject(i).optString("t")) {
                 "app" -> apps++; "folder" -> folders++; "widget" -> widgets++
             }
-            Snapshot(f, f.name.removePrefix("workspace-").removeSuffix(".json").toLongOrNull() ?: f.lastModified(), apps, folders, widgets)
+            Snapshot(layoutId, f, f.name.removePrefix("workspace-").removeSuffix(".json").toLongOrNull() ?: f.lastModified(), apps, folders, widgets)
         } catch (_: Exception) { null }
     }
 
     /** Replaces the layout with [snap]'s (the current one is snapshotted first, so a restore can be undone). */
     fun restore(snap: Snapshot): Boolean {
+        if (snap.layoutId != layoutId) return false
         flush()
         val keep = ArrayList(items); val keepPages = pageCount; val keepNext = nextId
         if (!parse(snap.file)) { items.clear(); items.addAll(keep); pageCount = keepPages; nextId = keepNext; return false }
         ready = true
+        nextId = maxOf(nextId, keepNext)
         savedCount = -1
-        if (file.exists()) try {
-            snapDir.mkdirs()
-            file.copyTo(File(snapDir, "workspace-${System.currentTimeMillis()}.json"), overwrite = true)
-        } catch (_: Exception) {}
         save()
         return true
     }
 
+    /**
+     * Brings the items to the grid the layout now has (0.352), saving if anything moved:
+     *  - Allow subdivisions turned on: every coordinate and widget span doubles (same places, twice as fine a grid);
+     *    turned off: they halve, and anything left sitting half a space over (or on something) moves to a free spot.
+     *  - Hide dock turned on: the dock's apps go into the bottom row of the first page (the row the dock gave up);
+     *    turned off: apps and folders in that row of page 1 go back into the dock.
+     * [cols] × [rows] is the whole grid in its own cells (already doubled for halves). Call with [HomeItem.unit] already
+     * set to [newUnit]. Items that end up outside the grid are left for the caller's reflow.
+     */
+    fun adapt(newUnit: Int, newDockHidden: Boolean, cols: Int, rows: Int): Boolean {
+        if (!ready) return false
+        var changed = false
+        gridCols = cols
+        gridRows = rows
+        if (newUnit != unit) {
+            val f = newUnit.toFloat() / unit
+            val ws = items.filter { it.container == Container.WORKSPACE }
+            for (it in ws) {
+                if (f > 1f) { it.x *= 2; it.y *= 2; if (it is HomeItem.Widget) { it.sx *= 2; it.sy *= 2 } }
+                else { it.x /= 2; it.y /= 2; if (it is HomeItem.Widget) { it.sx = (it.sx + 1) / 2; it.sy = (it.sy + 1) / 2 } }
+            }
+            unit = newUnit
+            if (f < 1f) {
+                // halving can stack two items in one space: the later ones find room (a page or two on at most;
+                // anything that still won't fit is left past the grid for the caller's reflow)
+                val placed = ArrayList<HomeItem>()
+                for (it in ws.sortedWith(compareBy({ it.screen }, { it.y }, { it.x }))) {
+                    if (it is HomeItem.Widget) { it.sx = it.sx.coerceIn(1, cols); it.sy = it.sy.coerceIn(1, rows) }
+                    val clash = placed.any { o -> o.screen == it.screen && it.x < o.x + o.spanX && it.x + it.spanX > o.x && it.y < o.y + o.spanY && it.y + it.spanY > o.y }
+                    if (clash) {
+                        var page = it.screen
+                        var pos: Pair<Int, Int>? = null
+                        val last = pageCount + 2
+                        while (pos == null && page <= last) {
+                            pos = freeAmong(placed, page, it.spanX, it.spanY, cols, rows)
+                            if (pos == null) page++
+                        }
+                        if (pos != null) {
+                            if (page >= pageCount) pageCount = page + 1
+                            it.screen = page; it.x = pos.first; it.y = pos.second
+                        } else { it.x = cols; it.y = rows }
+                    }
+                    placed += it
+                }
+            }
+            changed = true
+        }
+        if (newDockHidden != dockHidden) {
+            val u = HomeItem.unit
+            if (newDockHidden) {
+                // the dock's apps into the new bottom row, left to right; any that don't fit find room
+                val dock = items.filter { it.container == Container.HOTSEAT }.sortedBy { it.x }
+                val y = rows - u
+                var x = 0
+                for (it in dock) {
+                    it.container = Container.WORKSPACE; it.screen = 0
+                    while (x + u <= cols && isOccupied(0, x, y, u, u, it)) x += u
+                    if (x + u <= cols) { it.x = x; it.y = y; x += u }
+                    else { val pos = findSpace(0, u, u, cols, rows); if (pos != null) { it.x = pos.first; it.y = pos.second } else { it.x = cols; it.y = rows } }
+                }
+            } else if (items.none { it.container == Container.HOTSEAT }) {
+                // the dock is back: page 1's bottom row (now gone) goes back into it, as it came
+                val leaving = items.filter { it.container == Container.WORKSPACE && it.screen == 0 && it.y + it.spanY > rows && it !is HomeItem.Widget }
+                    .sortedBy { it.x }.take(7)
+                leaving.forEachIndexed { i, it -> it.container = Container.HOTSEAT; it.screen = 0; it.x = i; it.y = 0 }
+                if (leaving.any { it is HomeItem.Folder && it.large }) leaving.filterIsInstance<HomeItem.Folder>().forEach { it.large = false }
+            }
+            dockHidden = newDockHidden
+            changed = true
+        }
+        if (changed) save()
+        return changed
+    }
+
+    /** A layout whose file is missing: an empty Home, ready to be built (never the first-run default). */
+    fun startEmpty() {
+        ready = true
+        items.clear(); pageCount = 1; nextId = 1; unit = 1; dockHidden = false
+        save()
+    }
+
+    private fun freeAmong(placed: List<HomeItem>, page: Int, sx: Int, sy: Int, cols: Int, rows: Int): Pair<Int, Int>? {
+        fun free(x: Int, y: Int) = placed.none { o -> o.screen == page && x < o.x + o.spanX && x + sx > o.x && y < o.y + o.spanY && y + sy > o.y }
+        for (y in 0..rows - sy) for (x in 0..cols - sx) if (free(x, y)) return x to y
+        return null
+    }
+
     companion object {
-        const val MAX_SNAPSHOTS = 10
+        const val MAX_SNAPSHOTS = 30
+
+        /**
+         * With Allow subdivisions apps, folders and widgets may share a half-space edge (1 subdivision cell) without
+         * blocking or pushing each other.
+         */
+        @Suppress("UNUSED_PARAMETER")
+        fun isLoose(i: HomeItem): Boolean = HomeItem.unit > 1
+
+        /**
+         * Whether an [sx]×[sy] item at ([x], [y]) can't go there because of [other]. [loose]: the item being placed may
+         * share a half-space edge with another loose item (see [isLoose]); they only clash when overlapping by a whole
+         * space ([HomeItem.unit] cells each way, or the smaller item's full span if it is 1 subdivision wide/tall).
+         */
+        fun blocks(x: Int, y: Int, sx: Int, sy: Int, loose: Boolean, other: HomeItem): Boolean {
+            val ox = minOf(x + sx, other.x + other.spanX) - maxOf(x, other.x)
+            val oy = minOf(y + sy, other.y + other.spanY) - maxOf(y, other.y)
+            if (ox <= 0 || oy <= 0) return false
+            if (!loose || !isLoose(other)) return true
+            val u = HomeItem.unit
+            return ox >= minOf(u, sx, other.spanX) && oy >= minOf(u, sy, other.spanY)
+        }
 
         /** One for the process, so an old instance's write and a new instance's read (activity recreate) stay in order. */
         private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "layout-writer") }
@@ -361,6 +528,8 @@ class WorkspaceModel(private val context: Context, private val repo: AppReposito
      */
     fun createDefault(cols: Int, rows: Int) {
         ready = true
+        gridCols = cols; gridRows = rows
+        unit = 1; dockHidden = false
         items.clear()
         nextId = 1
         pageCount = 2

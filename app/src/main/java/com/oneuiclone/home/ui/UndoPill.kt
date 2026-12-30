@@ -28,7 +28,7 @@ class UndoPill(context: Context, dp: DeviceProfile, label: String, private val o
         elevation = dp.dp(6f)
         setPadding(dp.dpi(20f), 0, dp.dpi(6f), 0)
         addView(TextView(context).apply {
-            text = "$label removed"
+            text = label
             setTextColor(0xFFFAFAFA.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_PX, dp.dp(14f))
             typeface = Fonts.ui(context, 500)

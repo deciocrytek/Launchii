@@ -102,9 +102,9 @@ class BubblesConfigActivity : OneUiPage() {
         card {
             val s = row("Apps to open in bubbles", countText(), sub, null, null)
             summary = (s.getChildAt(0) as LinearLayout).getChildAt(1) as TextView
-            setupRow = row("Turn on bubbles", AppBubbles.missing(this), primary, null, { AppBubbles.setUp(this) })
+            setupRow = row("Turn on bubbles", AppBubbles.missing(this), primary, null, { AppBubbles.setUp(this, onReady = { build() }) })
         }
-        val playNames = com.oneuiclone.home.model.PlayStoreNames.get(this)
+        val playNames = com.oneuiclone.home.ui.onlineSearch?.names(this)
         card {
             for ((key, info) in apps) {
                 val mark = OrderMark(this)
@@ -120,7 +120,7 @@ class BubblesConfigActivity : OneUiPage() {
                     0, LinearLayout.LayoutParams(dp(40f), dp(40f)).apply { marginEnd = dp(16f) })
                 mark.layoutParams = LinearLayout.LayoutParams(dp(26f), dp(26f)).apply { marginStart = dp(12f) }
                 val entry = com.oneuiclone.home.ui.SearchMatch.Entry(
-                    Unit, label, pkg, com.oneuiclone.home.ui.SearchMatch.extraNames(appLabel, playNames.get(pkg))
+                    Unit, label, pkg, com.oneuiclone.home.ui.SearchMatch.extraNames(appLabel, playNames?.get(pkg))
                 )
                 rows += entry to r
             }

@@ -11,7 +11,7 @@ import kotlin.math.max
  * Launchii's live wallpaper (its drawing thread) and for the App opening animation page's preview (0.262), so both
  * show exactly the same thing. [glow] and [palette] come from [buildGlow] / [buildPalette] for the effect's icon.
  */
-class OpenEffectPainter(density: Float) {
+class OpenEffectPainter(private val density: Float) {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private var matrix = Matrix()
     /** Anticipate never zooms the picture out past the screen's edges: the smallest zoom that still covers it. */
@@ -66,6 +66,7 @@ class OpenEffectPainter(density: Float) {
             LiveWallpaper.Kind.SCAN -> drawScan(c, b, a, m, w, h, u)
             LiveWallpaper.Kind.MIST -> drawMist(c, b, m, w, h, u)
             LiveWallpaper.Kind.SILK_BLOOM -> drawSilkBloom(c, b, a, m, w, h, u, now)
+            LiveWallpaper.Kind.SHEET -> drawSheet(c, b, a, w, h, now)
         }
         if (out < 1f) c.restore()
     }
@@ -92,6 +93,35 @@ class OpenEffectPainter(density: Float) {
             c.drawRenderNode(blurNode)
         }
         if (dim > 0.001f) c.drawColor(Color.argb(dim, 0f, 0f, 0f))
+    }
+
+    private val sheetPose = com.oneuiclone.home.motion.SheetMotion.Pose()
+
+    /**
+     * Floating Sheet Met's part under Home (0.399): the wallpaper softens, and once the app shows, the same card Home
+     * draws, on the same clock. Android fades Home's window out over the app's, and this is what shows through.
+     */
+    private fun drawSheet(c: android.graphics.Canvas, b: Bitmap, a: LiveWallpaper.OpenEffect, w: Float, h: Float, now: Long) {
+        val clock = a.arrival ?: return
+        val tau = clock.arrivedFor(now)
+        val p = com.oneuiclone.home.motion.SheetMotion.pose(sheetPose, clock.since(now), tau, clock.logoStays)
+        if (a.soft) drawPicture(c, b, w, h, SHEET_BLUR * w * p.behind, SHEET_DIM * p.behind)
+        else c.drawBitmap(b, matrix, paint)
+        // before that it's behind Home's own card; ended (Home is back), only the wallpaper clears again
+        if (tau < 0f || a.endAt != 0L || p.rise < 0.98f) return
+        val s = p.scale
+        fxRect.set(w * (1f - s) / 2f, h * (1f - s) / 2f, w * (1f + s) / 2f, h * (1f + s) / 2f)
+        fxPaint.colorFilter = null
+        fxPaint.color = a.splash
+        val r = com.oneuiclone.home.motion.SheetMotion.CORNER_DP * density * p.round
+        c.drawRoundRect(fxRect, r, r, fxPaint)
+        val logo = a.splashIcon ?: return
+        if (p.logo <= 0.01f) return
+        val half = splashPx * a.splashIconScale * s / 2f
+        fxRect.set(w / 2f - half, h / 2f - half, w / 2f + half, h / 2f + half)
+        fxPaint.alpha = (p.logo * 255).toInt()
+        c.drawBitmap(logo, null, fxRect, fxPaint)
+        fxPaint.alpha = 255
     }
 
     /** Aura: the picture blurs and darkens, and the glow rises from the icon to the middle of the screen, then breathes. */
@@ -132,7 +162,10 @@ class OpenEffectPainter(density: Float) {
         val big = a.splashIcon
         val bigAlpha = if (big == null) 0f else ((now - a.splashIconAt) / SPLASH_ICON_SWAP_MS).coerceIn(0f, 1f)
         fxPaint.alpha = ((1f - bigAlpha) * 255).toInt()
-        if (fxPaint.alpha > 0) c.drawBitmap(a.icon, null, fxRect, fxPaint)
+        if (fxPaint.alpha > 0) {
+            a.shadow?.draw(c, fxRect, fxPaint.alpha)
+            c.drawBitmap(a.icon, null, fxRect, fxPaint)
+        }
         if (big != null) { fxPaint.alpha = (bigAlpha * 255).toInt(); c.drawBitmap(big, null, fxRect, fxPaint) }
         fxPaint.alpha = 255
     }
@@ -307,7 +340,10 @@ class OpenEffectPainter(density: Float) {
         val big = a.splashIcon
         val bigAlpha = if (big == null) 0f else ((now - a.splashIconAt) / SPLASH_ICON_SWAP_MS).coerceIn(0f, 1f)
         fxPaint.alpha = ((1f - bigAlpha) * 255).toInt()
-        if (fxPaint.alpha > 0) c.drawBitmap(a.icon, null, fxRect, fxPaint)
+        if (fxPaint.alpha > 0) {
+            a.shadow?.draw(c, fxRect, fxPaint.alpha)
+            c.drawBitmap(a.icon, null, fxRect, fxPaint)
+        }
         if (big != null) { fxPaint.alpha = (bigAlpha * 255).toInt(); c.drawBitmap(big, null, fxRect, fxPaint) }
         fxPaint.alpha = 255
     }
@@ -460,6 +496,9 @@ private val AURA_CURVE = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1
 /** Fade back to the plain picture when Home returns uncovered, and the longest an uncovered effect stays up. */
 internal const val EFFECT_FADE_MS = 250L
 internal const val EFFECT_MAX_MS = 8000L
+/** Floating Sheet Met: the wallpaper's blur (sigma, share of the screen width) and darkening behind the sheet. */
+internal const val SHEET_BLUR = 0.035f
+internal const val SHEET_DIM = 0.20f
 /** Aura: the glow and blur come in over [AURA_MS]. */
 private const val AURA_MS = 420f
 /** The picture's blur (sigma, as a fraction of the screen width) and darkening at full strength. */

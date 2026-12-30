@@ -11,11 +11,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.FrameLayout
-import android.widget.TextView
 import com.oneuiclone.home.device.DeviceProfile
 import com.oneuiclone.home.model.AppInfo
 import com.oneuiclone.home.model.Container
@@ -141,7 +139,7 @@ class DragController(
         src.labelAlpha = 0f
         src.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
 
-        val dv = DragView(context, bmp, shape = src !is FolderIconView)
+        val dv = DragView(context, bmp, shape = src !is FolderIconView, shadow = src.outerShadow())
         overlay.addView(dv, FrameLayout.LayoutParams(dragSize, dragHeight))
         dv.x = startX; dv.y = startY
         dv.elevation = dp.dp(8f)
@@ -213,12 +211,13 @@ class DragController(
         val fy = (touchY - grabY - dp.workspaceGrid.top) / dp.cellHeight
         val tx = kotlin.math.round(fx).toInt().coerceIn(0, (dp.homeCols - w.sx).coerceAtLeast(0))
         val ty = kotlin.math.round(fy).toInt().coerceIn(0, (dp.homeRows - w.sy).coerceAtLeast(0))
-        if (!m.isOccupied(page, tx, ty, w.sx, w.sy, w)) return Target(Container.WORKSPACE, page, tx, ty, null)
-        planReorder(m, page, tx, ty, w.sx, w.sy, w)?.let { return Target(Container.WORKSPACE, page, tx, ty, null, it) }
+        val loose = WorkspaceModel.isLoose(w)
+        if (!m.isBlocked(page, tx, ty, w.sx, w.sy, loose, w)) return Target(Container.WORKSPACE, page, tx, ty, null)
+        planReorder(m, page, tx, ty, w.sx, w.sy, w, loose)?.let { return Target(Container.WORKSPACE, page, tx, ty, null, it) }
         var best: Pair<Int, Int>? = null
         var bd = Float.MAX_VALUE
         for (yy in 0..dp.homeRows - w.sy) for (xx in 0..dp.homeCols - w.sx) {
-            if (m.isOccupied(page, xx, yy, w.sx, w.sy, w)) continue
+            if (m.isBlocked(page, xx, yy, w.sx, w.sy, loose, w)) continue
             val d = hypot(xx - fx, yy - fy)
             if (d < bd) { bd = d; best = xx to yy }
         }
@@ -353,7 +352,7 @@ class DragController(
                     val m = model() ?: return@Runnable
                     if (target >= ws.pageCount && dir > 0) {
                         m.pageCount = ws.pageCount + 1
-                        val cl = CellLayout(context, dp.homeCols, dp.homeRows)
+                        val cl = CellLayout(context, dp.homeCols, dp.homeRows, subdivisions = dp.unit > 1)
                         cl.setPadding(dp.workspaceGrid.left, dp.workspaceGrid.top, dp.widthPx - dp.workspaceGrid.right, dp.heightPx - dp.workspaceGrid.bottom)
                         ws.addView(cl)
                     }
@@ -446,7 +445,7 @@ class DragController(
      * Make room for an [sx]×[sy] item at ([x], [y]) on [page]: everything it overlaps moves to the nearest free
      * spot that fits it (largest items first, so widgets get first pick). Null if something can't fit anywhere.
      */
-    private fun planReorder(m: WorkspaceModel, page: Int, x: Int, y: Int, sx: Int, sy: Int, dragged: HomeItem?): Map<HomeItem, Pair<Int, Int>>? {
+    private fun planReorder(m: WorkspaceModel, page: Int, x: Int, y: Int, sx: Int, sy: Int, dragged: HomeItem?, loose: Boolean): Map<HomeItem, Pair<Int, Int>>? {
         val dp = dpProvider()
         val cols = dp.homeCols; val rows = dp.homeRows
         if (x < 0 || y < 0 || x + sx > cols || y + sy > rows) return null
@@ -461,9 +460,9 @@ class DragController(
             print = 31 * print + it.spanX; print = 31 * print + it.spanY
         }
         if (planValid && planModel === m && planPage == page && planX == x && planY == y && planSx == sx && planSy == sy &&
-            planDragged === dragged && planCols == cols && planRows == rows && planPrint == print) return planResult
-        val plan = makeRoom(m, page, x, y, sx, sy, dragged, cols, rows)
-        planValid = true; planModel = m; planPage = page; planX = x; planY = y; planSx = sx; planSy = sy
+            planDragged === dragged && planLoose == loose && planCols == cols && planRows == rows && planPrint == print) return planResult
+        val plan = makeRoom(m, page, x, y, sx, sy, dragged, loose, cols, rows)
+        planValid = true; planModel = m; planPage = page; planX = x; planY = y; planSx = sx; planSy = sy; planLoose = loose
         planDragged = dragged; planCols = cols; planRows = rows; planPrint = print; planResult = plan
         return plan
     }
@@ -473,14 +472,15 @@ class DragController(
     private var planModel: WorkspaceModel? = null
     private var planPage = 0; private var planX = 0; private var planY = 0; private var planSx = 0; private var planSy = 0
     private var planDragged: HomeItem? = null
+    private var planLoose = false
     private var planCols = 0; private var planRows = 0
     private var planPrint = 0
     private var planResult: Map<HomeItem, Pair<Int, Int>>? = null
 
-    private fun makeRoom(m: WorkspaceModel, page: Int, x: Int, y: Int, sx: Int, sy: Int, dragged: HomeItem?, cols: Int, rows: Int): Map<HomeItem, Pair<Int, Int>>? {
+    private fun makeRoom(m: WorkspaceModel, page: Int, x: Int, y: Int, sx: Int, sy: Int, dragged: HomeItem?, loose: Boolean, cols: Int, rows: Int): Map<HomeItem, Pair<Int, Int>>? {
         val others = m.items.filter { it !== dragged && it.container == Container.WORKSPACE && it.screen == page }
-        fun overlaps(i: HomeItem) = x < i.x + i.spanX && x + sx > i.x && y < i.y + i.spanY && y + sy > i.y
-        val blocking = others.filter { overlaps(it) }
+        // (with subdivisions items half a space from the dropped one stay put: only ones overlapped by a whole space move)
+        val blocking = others.filter { WorkspaceModel.blocks(x, y, sx, sy, loose, it) }
         if (blocking.isEmpty()) return emptyMap()
         val grid = Array(rows) { BooleanArray(cols) }
         fun mark(ax: Int, ay: Int, asx: Int, asy: Int) {
@@ -588,24 +588,32 @@ class DragController(
         val cx = ((x - dp.workspaceGrid.left) / cellW).toInt().coerceIn(0, dp.homeCols - 1)
         val cy = ((y - dp.workspaceGrid.top) / cellH).toInt().coerceIn(0, dp.homeRows - 1)
         val page = ws.currentPage
-        val sx = (item?.spanX ?: 1).coerceAtMost(dp.homeCols)
-        val sy = (item?.spanY ?: 1).coerceAtMost(dp.homeRows)
-        val occupant = m.items.firstOrNull { it !== item && it.container == Container.WORKSPACE && it.screen == page &&
+        // (an app from the Apps screen has no item yet: it takes a whole space, [unit] cells each way, like any app)
+        val sx = (item?.spanX ?: dp.unit).coerceAtMost(dp.homeCols)
+        val sy = (item?.spanY ?: dp.unit).coerceAtMost(dp.homeRows)
+        // (with subdivisions icons may overlap a cell: the one whose icon the finger is on)
+        val occupants = m.items.filter { it !== item && it.container == Container.WORKSPACE && it.screen == page &&
             cx >= it.x && cx < it.x + it.spanX && cy >= it.y && cy < it.y + it.spanY }
+        val occupant = occupants.firstOrNull { it !is HomeItem.Widget && it !in shownPushes && mergesWith(it, x, y) } ?: occupants.firstOrNull()
         // over an icon → make / add to a folder; anywhere else in its cell → push it aside (not one already moving)
         if (occupant != null && occupant !is HomeItem.Widget && draggingApp() && occupant !in shownPushes && mergesWith(occupant, x, y)) {
             return Target(Container.WORKSPACE, page, cx, cy, occupant)
         }
-        val tx = cx.coerceAtMost(dp.homeCols - sx)
-        val ty = cy.coerceAtMost(dp.homeRows - sy)
-        if (!m.isOccupied(page, tx, ty, sx, sy, item)) return Target(Container.WORKSPACE, page, tx, ty, null)
-        planReorder(m, page, tx, ty, sx, sy, item)?.let { return Target(Container.WORKSPACE, page, tx, ty, null, it) }
+        // with subdivisions items may sit half a space apart without pushing each other
+        val loose = item?.let { WorkspaceModel.isLoose(it) } ?: (dp.unit > 1)
+        // on a twice-as-fine grid (Allow subdivisions) the item lands centred on the finger, to the nearest half space
+        val tx = if (dp.unit > 1) kotlin.math.round((x - dp.workspaceGrid.left) / cellW - sx / 2f).toInt().coerceIn(0, (dp.homeCols - sx).coerceAtLeast(0))
+            else cx.coerceAtMost(dp.homeCols - sx)
+        val ty = if (dp.unit > 1) kotlin.math.round((y - dp.workspaceGrid.top) / cellH - sy / 2f).toInt().coerceIn(0, (dp.homeRows - sy).coerceAtLeast(0))
+            else cy.coerceAtMost(dp.homeRows - sy)
+        if (!m.isBlocked(page, tx, ty, sx, sy, loose, item)) return Target(Container.WORKSPACE, page, tx, ty, null)
+        planReorder(m, page, tx, ty, sx, sy, item, loose)?.let { return Target(Container.WORKSPACE, page, tx, ty, null, it) }
         // no room to rearrange: nearest free spot
         var best: Pair<Int, Int>? = null
         var bd = Float.MAX_VALUE
         for (yy in 0..dp.homeRows - sy) for (xx in 0..dp.homeCols - sx) {
-            if (m.isOccupied(page, xx, yy, sx, sy, item)) continue
-            val d = hypot((xx - cx).toFloat(), (yy - cy).toFloat())
+            if (m.isBlocked(page, xx, yy, sx, sy, loose, item)) continue
+            val d = hypot((xx - tx).toFloat(), (yy - ty).toFloat())
             if (d < bd) { bd = d; best = xx to yy }
         }
         return best?.let { Target(Container.WORKSPACE, page, it.first, it.second, null) }
@@ -653,7 +661,7 @@ class DragController(
         endReorder(revert = t == null || t.pushes.isEmpty())
         // an app dropped onto: its icon shrinks into the new folder alongside the dropped one
         val onto = (t?.mergeWith as? HomeItem.App)?.let { findViewFor(it) }
-        val made = onto?.displayedIcon()?.let { b -> b to Rect().also { onto.iconBoundsOnScreen(it) } }
+        val made = onto?.displayedIcon()?.let { b -> MergeIcon(b, Rect().also { onto.iconBoundsOnScreen(it) }, onto.outerShadow()) }
         val placed: HomeItem? = if (t == null) item else place(m, t)
         val dropped = lastPlaced
         lastPlaced = null
@@ -737,12 +745,14 @@ class DragController(
         rebind()
     }
 
+    private data class MergeIcon(val bitmap: Bitmap, val rect: Rect, val shadow: com.oneuiclone.home.icons.Neumorph.OuterShadow?)
+
     /**
      * Dropped onto an app (a new folder) or onto a folder: the apps shrink into their places in the folder icon's
      * preview while its plate settles from the hover size (IconViewImpl.getFolderTransformAnim: 350 ms, decelerate
      * 2). [made]: the app dropped onto, as it was shown, when this made the folder.
      */
-    private fun intoFolder(folder: FolderIconView, dv: DragView, rank: Int, made: Pair<Bitmap, Rect>?, plateFrom: Float) {
+    private fun intoFolder(folder: FolderIconView, dv: DragView, rank: Int, made: MergeIcon?, plateFrom: Float) {
         dragView = null
         cleanup()
         val large = folder as? LargeFolderIconView
@@ -763,8 +773,8 @@ class DragController(
                 return RectF(ir.left + slot.left * k, ir.top + slot.top * k, ir.left + slot.right * k, ir.top + slot.bottom * k)
             }
             val flights = arrayListOf(Flight(dv, dv.scaleX * dv.hover, goal(rank)))
-            made?.let { (bmp, r) ->
-                val mv = DragView(context, bmp)
+            made?.let { (bmp, r, shadow) ->
+                val mv = DragView(context, bmp, shadow = shadow)
                 overlay.addView(mv, overlay.indexOfChild(dv).coerceAtLeast(0), FrameLayout.LayoutParams(r.width(), r.height()))
                 mv.x = r.left.toFloat(); mv.y = r.top.toFloat()
                 flights += Flight(mv, 1f, goal(0))
@@ -772,6 +782,7 @@ class DragController(
             val elevation = dv.elevation
             fly(flights, INTO_FOLDER_DURATION, Easing.DECEL_2, { e ->
                 dv.elevation = elevation * (1f - e)
+                for (flight in flights) flight.view.shadowAlpha = 1f - e
                 folder.folderBgScale = plateFrom + (1f - plateFrom) * e
                 if (made != null) folder.labelAlpha = e
             }) {
@@ -934,10 +945,16 @@ class DragController(
             }
             if (guideDots.size < cols * rows * 2) guideDots = FloatArray(cols * rows * 2)
             val cy0 = iconCentreInCell(cl)
+            // a dot wherever an app could land: every free space, or with halves every free half-space spot
+            val u = dp.unit
+            fun free(x0: Int, y0: Int): Boolean {
+                for (yy in y0 until y0 + u) for (xx in x0 until x0 + u) if (taken[yy * cols + xx]) return false
+                return true
+            }
             var n = 0
-            for (yy in 0 until rows) for (xx in 0 until cols) {
-                if (taken[yy * cols + xx]) continue
-                guideDots[n * 2] = cl.cellLeft(xx) + cl.cellW / 2f
+            for (yy in 0..rows - u) for (xx in 0..cols - u) {
+                if (!free(xx, yy)) continue
+                guideDots[n * 2] = cl.cellLeft(xx) + u * cl.cellW / 2f
                 guideDots[n * 2 + 1] = cl.cellTop(yy) + cy0
                 n++
             }
@@ -965,11 +982,12 @@ class DragController(
             g.outline(tl, guideRect, DragGuides.Kind.WIDGET)
             return
         }
-        val sx = (item?.spanX ?: 1).coerceAtMost(tl.cols)
-        val sy = (item?.spanY ?: 1).coerceAtMost(tl.rows)
-        // a large folder's container: from one icon's left to the next column's icon's right
-        val side = (sx - 1) * tl.cellW + dp.iconSizePx
-        val labelH = tl.cellH - 2f * iconCentreInCell(tl)                       // (0 with labels off)
+        val sx = (item?.spanX ?: dp.unit).coerceAtMost(tl.cols)
+        val sy = (item?.spanY ?: dp.unit).coerceAtMost(tl.rows)
+        // a large folder's container: from one icon's left to the next column's icon's right (spaces of [unit] cells)
+        val u = dp.unit
+        val side = (sx - u) * tl.cellW + dp.iconSizePx
+        val labelH = u * tl.cellH - 2f * iconCentreInCell(tl)                   // (0 with labels off)
         val l = tl.cellLeft(t.x) + (sx * tl.cellW - side) / 2f
         val top = tl.cellTop(t.y) + (sy * tl.cellH - side - labelH) / 2f       // (IconView.iconTop)
         guideRect.set(l, top, l + side, top + side)
@@ -986,7 +1004,7 @@ class DragController(
                 val v = g.getChildAt(i) as? IconView ?: continue
                 if (v is LargeFolderIconView || v.height <= 0) continue
                 val lp = v.layoutParams as? CellLayout.LayoutParams ?: continue
-                if (lp.spanX != 1 || lp.spanY != 1) continue
+                if (lp.spanX != dpProvider().unit || lp.spanY != dpProvider().unit) continue
                 return v.iconTop() + v.iconSizePx() / 2f
             }
             return null
@@ -994,7 +1012,7 @@ class DragController(
         sample(cl)?.let { return it }
         val ws = workspace()
         for (p in 0 until ws.pageCount) (ws.pageAt(p) as? CellLayout)?.takeIf { it !== cl }?.let { o -> sample(o)?.let { return it } }
-        return cl.cellH / 2f
+        return cl.cellH * dpProvider().unit / 2f
     }
 
     /** A removed item rises into the red at the top edge, shrinking away (0.291). */
@@ -1012,7 +1030,10 @@ class DragController(
 
     /** Draws either an icon bitmap or, for widgets, the live source view (no software snapshot). */
     private class DragView(context: Context, private val bmp: Bitmap?, private val live: View? = null,
-                           private val shape: Boolean = false) : View(context) {
+                           shape: Boolean = false,
+                           private val shadow: com.oneuiclone.home.icons.Neumorph.OuterShadow? = null) : View(context) {
+        var shadowAlpha = 1f
+            set(v) { field = v; if (shadow != null) invalidate() }
         private val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         /** App icons are cut to the icon shape (the Pixel 10's white corners, 0.181). */
         private val shaped = if (shape) com.oneuiclone.home.icons.ShapedIcon() else null
@@ -1045,10 +1066,17 @@ class DragController(
         private val box = Rect()
         override fun onDraw(canvas: Canvas) {
             val tinted = danger > 0f
+            val scale = hover * (1f - 0.14f * danger)
+            // Keep the shadow outside the Remove tint's clipped layer.
+            if (shadow != null) {
+                canvas.save()
+                canvas.scale(scale, scale, width / 2f, height / 2f)
+                shadow.draw(canvas, 0f, 0f, (255 * shadowAlpha).toInt())
+                canvas.restore()
+            }
             if (tinted) canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
             canvas.save()
-            val ds = 1f - 0.14f * danger
-            canvas.scale(hover * ds, hover * ds, width / 2f, height / 2f)
+            canvas.scale(scale, scale, width / 2f, height / 2f)
             if (live != null) live.draw(canvas)
             else bmp?.let { box.set(0, 0, width, height); if (shaped != null) shaped.draw(canvas, it, box, p) else canvas.drawBitmap(it, null, box, p) }
             canvas.restore()

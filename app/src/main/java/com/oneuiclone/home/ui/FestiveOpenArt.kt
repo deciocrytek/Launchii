@@ -13,7 +13,6 @@ import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
-import android.view.animation.PathInterpolator
 import com.oneuiclone.home.R
 import com.oneuiclone.home.motion.Easing
 import kotlin.math.PI

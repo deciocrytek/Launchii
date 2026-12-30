@@ -39,11 +39,15 @@ class SplashLook(private val context: Context) {
      * The splash icon to draw on the card: [drawable] (from windowSplashScreenAnimatedIcon when declared, else the
      * launcher icon), optional circular [iconBackground] behind it, and [scale] relative to the 160 dp circle
      * (> 1 for padded Android 12+ 288 dp / 240 dp splash vectors so the visible logo matches the starting window 1:1).
+     * [animatedOnScreen]: the splash's own icon is an animation, and this is the launcher icon in its place (it often
+     * starts from nothing: Drive's). [plain]: Android draws only the launcher icon's foreground, at this size relative to 160 dp ([plainScale]); 0: all of it.
      */
-    class SplashIcon(val drawable: Drawable, val iconBackground: Int?, val scale: Float, val fromTheme: Boolean)
+    class SplashIcon(val drawable: Drawable, val iconBackground: Int?, val scale: Float, val fromTheme: Boolean, val plain: Float = 0f,
+                     val animatedOnScreen: Boolean = false)
 
     private val looks = ConcurrentHashMap<String, Look>()
     private val iconMetrics = ConcurrentHashMap<String, IconMetrics>()
+    private val plainScales = ConcurrentHashMap<String, Float>()
 
     private class IconMetrics(val scale: Float, val avgLum: Float, val avgSat: Float)
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "splash-look").apply { priority = Thread.MIN_PRIORITY } }
@@ -57,10 +61,11 @@ class SplashLook(private val context: Context) {
      * out again on the next [look] or [prefetch].
      */
     fun invalidate(pkg: String?) {
-        if (pkg == null) { looks.clear(); iconMetrics.clear(); return }
+        if (pkg == null) { looks.clear(); iconMetrics.clear(); plainScales.clear(); return }
         val prefix = "$pkg/"
         looks.keys.removeIf { it.startsWith(prefix) }
         iconMetrics.keys.removeIf { it.startsWith(prefix) }
+        plainScales.keys.removeIf { it.startsWith(prefix) }
     }
 
     /** The launcher is going away (its activity destroyed): both threads stop and no icon posts back. Idempotent. */
@@ -126,14 +131,17 @@ class SplashLook(private val context: Context) {
      * The app's splash icon, loaded off the main thread: prefers the activity theme's windowSplashScreenAnimatedIcon
      * (with its optional windowSplashScreenIconBackgroundColor and Android 12+ 288/240 dp canvas padding detected so
      * the visible logo lands 1:1 on the starting window), falling back to the launcher icon when unset or when the
-     * theme icon would be nearly invisible against [cardColor].
+     * theme icon would be nearly invisible against [cardColor]. [still]: for a card that keeps its logo up, an animated
+     * theme icon is left to the splash screen.
      */
-    fun loadSplashIcon(info: LauncherActivityInfo, cardColor: Int? = null, done: (SplashIcon) -> Unit) {
+    fun loadSplashIcon(info: LauncherActivityInfo, cardColor: Int? = null, still: Boolean = false, done: (SplashIcon) -> Unit) {
         if (dead) return
         iconWorker.execute {
             val l = look(info)
             val bgCol = cardColor ?: l.color
-            val themeDrawable = if (l.animatedIconRes != 0) loadThemeSplashDrawable(info, l.animatedIconRes) else null
+            val own = if (l.animatedIconRes != 0) loadThemeSplashDrawable(info, l.animatedIconRes) else null
+            val moving = still && own is android.graphics.drawable.Animatable
+            val themeDrawable = own.takeIf { !moving }
             val icon = if (themeDrawable != null) {
                 val m = if (themeDrawable is AdaptiveIconDrawable) null
                     else iconMetrics.getOrPut(key(info)) { analyzeSplashDrawable(themeDrawable, l.iconBackground != null) }
@@ -148,10 +156,58 @@ class SplashLook(private val context: Context) {
                 }
             } else {
                 val d = try { info.getIcon(android.util.DisplayMetrics.DENSITY_XXXHIGH) } catch (_: Exception) { null } ?: return@execute
-                SplashIcon(d, l.iconBackground, 1f, fromTheme = false)
+                SplashIcon(d, l.iconBackground, 1f, fromTheme = false,
+                    plain = if (d is AdaptiveIconDrawable && l.iconBackground == null) plainScales.getOrPut(key(info)) { plainScale(d, l.color) } else 0f,
+                    animatedOnScreen = moving)
             }
             if (!dead) main.post { if (!dead) done(icon) }
         }
+    }
+
+    /**
+     * Android's own rule for a launcher icon on the splash screen (SplashscreenContentDrawer.processAdaptiveIcon): on a
+     * plain plate close to the splash colour, or a grey plate whose symbol stands out from it, only the foreground is
+     * drawn, a fifth larger when it fills less than 4/9 of its layer. 0 when the whole icon is drawn.
+     */
+    private fun plainScale(d: AdaptiveIconDrawable, splash: Int): Float = try {
+        val fg = d.foreground
+        val plate = d.background?.let { pixels(it) }
+        val first = plate?.get(0) ?: 0
+        val even = plate != null && plate.all { p ->
+            kotlin.math.abs(Color.red(p) - Color.red(first)) <= 2 && kotlin.math.abs(Color.green(p) - Color.green(first)) <= 2 &&
+                kotlin.math.abs(Color.blue(p) - Color.blue(first)) <= 2 && Color.alpha(p) == 255
+        }
+        if (fg == null || !even) 0f
+        else {
+            val ink = pixels(fg).filter { Color.alpha(it) == 255 }
+            val grey = Color.red(first) == Color.green(first) && Color.green(first) == Color.blue(first)
+            val main = ink.groupingBy { it and 0xF0F0F0 }.eachCount().maxByOrNull { it.value }?.key
+                ?.let { k -> ink.first { it and 0xF0F0F0 == k } } ?: Color.BLACK
+            if (similar(splash, first) || (grey && !similar(splash, main)))
+                if (ink.size / (SAMPLE * SAMPLE).toFloat() < 4f / 9f) 192f / 160f else 1f
+            else 0f
+        }
+    } catch (_: Exception) { 0f }
+
+    private fun pixels(d: Drawable): IntArray {
+        val bmp = Bitmap.createBitmap(SAMPLE, SAMPLE, Bitmap.Config.ARGB_8888)
+        val was = d.copyBounds()
+        d.setBounds(0, 0, SAMPLE, SAMPLE)
+        d.draw(Canvas(bmp))
+        d.bounds = was
+        return IntArray(SAMPLE * SAMPLE).also { bmp.getPixels(it, 0, SAMPLE, 0, 0, SAMPLE, SAMPLE); bmp.recycle() }
+    }
+
+    /** SplashscreenContentDrawer.isRgbSimilarInHsv. */
+    private fun similar(a: Int, b: Int): Boolean {
+        if (a == b) return true
+        val la = Color.luminance(a) + 0.05f; val lb = Color.luminance(b) + 0.05f
+        if (maxOf(la, lb) / minOf(la, lb) < 2f) return true
+        val x = FloatArray(3); val y = FloatArray(3)
+        Color.colorToHSV(a, x); Color.colorToHSV(b, y)
+        val turn = kotlin.math.abs(x[0] - y[0]).let { minOf(it, 360f - it) } / 180f
+        val ds = x[1] - y[1]; val dv = x[2] - y[2]
+        return kotlin.math.sqrt((turn * turn + ds * ds + dv * dv) / 3f) < 0.1f
     }
 
     private fun isLowContrast(cardLum: Float, iconLum: Float, iconSat: Float): Boolean {
@@ -332,6 +388,8 @@ class SplashLook(private val context: Context) {
     }
 
     companion object {
+        /** Side of the picture [plainScale] looks at, as Android's. */
+        private const val SAMPLE = 40
         /** Rich neutral dark slate for always-dark apps or pale white monochrome splash icons in Light Mode. */
         const val DARK_SURFACE = 0xFF161B24.toInt()
         /** Apps whose runtime UI is dark even when their Light Mode manifest theme reports white (e.g. Waze night map). */

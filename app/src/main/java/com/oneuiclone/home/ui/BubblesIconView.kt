@@ -52,7 +52,7 @@ class BubblesIconView(context: Context, dp: DeviceProfile) : IconView(context, d
         BubblesWidget.draw(canvas, layers, s, if (g == null) null else { r ->
             val k = r.width() / s
             aim.set(toWindow); aim.preTranslate(r.left, r.top); aim.preScale(k, k)
-            if (glassPaint.aim(g, aim)) {
+            if (glassPaint.aim(g, aim, canvas.isHardwareAccelerated)) {
                 canvas.save()
                 canvas.translate(r.left, r.top); canvas.scale(k, k)
                 canvas.drawPath(mask!!, glassPaint.paint)

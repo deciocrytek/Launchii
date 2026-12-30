@@ -32,7 +32,6 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
@@ -117,6 +116,7 @@ class QuickOpenPanel(
      * radius: a widget's icon.
      */
     class Origin(val bounds: android.graphics.Rect, val tile: Bitmap,
+                 val shadow: com.oneuiclone.home.icons.Neumorph.OuterShadow? = null,
                  val corner: Float = minOf(bounds.width(), bounds.height()) * com.oneuiclone.home.icons.IconShape.corner(ICON_CORNER, com.oneuiclone.home.icons.IconShape.container)) {
         val aspect get() = if (bounds.height() > 0) bounds.width().toFloat() / bounds.height() else 1f
     }
@@ -125,10 +125,10 @@ class QuickOpenPanel(
     private fun dp(v: Float) = v * density
     private fun dpi(v: Float) = (v * density).roundToInt()
 
-    private val playNames = com.oneuiclone.home.model.PlayStoreNames.get(context)
+    private val playNames = com.oneuiclone.home.ui.onlineSearch?.names(context)
     private val index: List<SearchMatch.Entry<AppInfo>> = apps.map { a ->
         val pkg = a.key.component.packageName
-        SearchMatch.Entry(a, a.label, pkg, SearchMatch.extraNames(a.appLabel, playNames.get(pkg)))
+        SearchMatch.Entry(a, a.label, pkg, SearchMatch.extraNames(a.appLabel, playNames?.get(pkg)))
     }
 
     private val backdropView = ImageView(context)
@@ -916,7 +916,11 @@ class QuickOpenPanel(
                 val hw = minOf(shape.width(), shape.height() * a) / 2f
                 val hh = hw / a
                 tileBox.set(shape.centerX() - hw, shape.centerY() - hh, shape.centerX() + hw, shape.centerY() + hh)
-                if (tileAlpha > 0f) { tilePaint.alpha = (tileAlpha * 255).toInt(); c.drawBitmap(tile, null, tileBox, tilePaint) }
+                if (tileAlpha > 0f) {
+                    tilePaint.alpha = (tileAlpha * 255).toInt()
+                    origin.shadow?.draw(c, tileBox, tilePaint.alpha)
+                    c.drawBitmap(tile, null, tileBox, tilePaint)
+                }
             }
             override fun onAttachedToWindow() { super.onAttachedToWindow(); glassy.attach() }
             override fun onDetachedFromWindow() { glassy.detach(); super.onDetachedFromWindow() }

@@ -17,6 +17,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.oneuiclone.home.device.DeviceProfile
@@ -44,7 +46,14 @@ class HomeMenu(
     private val onPick: (WallpaperHistory.Entry) -> Unit,
     private val onDismissed: () -> Unit,
     private val backdrop: ((Rect, (Bitmap) -> Unit) -> Unit)? = null,
+    /** Spaces available here when the Home search row is hidden. */
+    private val layouts: List<LayoutChoice> = emptyList(),
+    private val onLayoutTap: () -> Unit = {},
+    private val onLayout: (Int) -> Unit = {},
 ) : FrameLayout(context) {
+
+    /** A layout in the header's picker. */
+    class LayoutChoice(val id: Int, val name: String, val symbol: String, val active: Boolean)
 
     /** One tile: a wallpaper from history, the current one set elsewhere (its colours), or Choose a photo. */
     class Tile(
@@ -75,6 +84,13 @@ class HomeMenu(
     var isDismissing = false; private set
     private var originX = 0f
     private var originY = 0f
+    // the layouts picker's state: declared before init, which builds the picker
+
+    /** Active chip: a solid pill in the text colour with the card's colour on it; the others are plain. */
+    private val chipOnText = if (night) 0xFF1F1F1F.toInt() else 0xFFFAFAFA.toInt()
+    private val layoutChips = ArrayList<Pair<LayoutChoice, LinearLayout>>()
+    private var layoutPill: View? = null
+    private var layoutPicked = false
 
     init {
         clipChildren = false
@@ -92,26 +108,37 @@ class HomeMenu(
         tileW = (cardW - pad * 2 - gap * 3) / 4
         tileH = (tileW * dp.heightPx / dp.widthPx.toFloat()).toInt()
 
-        // ---- header: Recent wallpapers · Wallpaper & style ----
-        val header = FrameLayout(context)
-        header.addView(TextView(context).apply {
-            text = "Recent wallpapers"
-            setTextColor(fg); alpha = 0.9f
-            setTextSize(TypedValue.COMPLEX_UNIT_PX, dp.dp(14f))
-            typeface = Fonts.ui(context, 600)
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = dp.dpi(16f) })
+        // ---- header: the fallback Space picker or Recent wallpapers · Wallpaper & style ----
+        val header = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        if (layouts.size >= 2) {
+            header.addView(HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = OVER_SCROLL_NEVER
+                isHorizontalFadingEdgeEnabled = true
+                setFadingEdgeLength(dp.dpi(12f))
+                addView(layoutPicker(night))
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp.dpi(10f); rightMargin = dp.dpi(8f) })
+        } else {
+            header.addView(TextView(context).apply {
+                text = "Recent wallpapers"
+                setTextColor(fg); alpha = 0.9f
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, dp.dp(14f))
+                typeface = Fonts.ui(context, 600)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { leftMargin = dp.dpi(16f) })
+        }
         header.addView(TextView(context).apply {
             text = "Wallpaper & style"
             setTextColor(fg)
             setTextSize(TypedValue.COMPLEX_UNIT_PX, dp.dp(12f))
             typeface = Fonts.ui(context, 500)
             gravity = Gravity.CENTER
+            maxLines = 1
             setPadding(dp.dpi(12f), 0, dp.dpi(12f), 0)
             background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF), GradientDrawable().apply {
                 cornerRadius = dp.dp(16f); setColor(if (night) 0x26FFFFFF else 0x1A000000)
             }, null)
             setOnClickListener { onStyle(); dismiss() }
-        }, LayoutParams(LayoutParams.WRAP_CONTENT, dp.dpi(32f), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dp.dpi(10f) })
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp.dpi(32f)).apply { rightMargin = dp.dpi(10f) })
         content.addView(header, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp.dpi(52f)))
 
         // ---- the previews ----
@@ -155,6 +182,101 @@ class HomeMenu(
         addView(card, LayoutParams(cardW, LayoutParams.WRAP_CONTENT))
     }
 
+    // ---------------------------------------------------------------------------------------------- layouts picker
+
+
+    private fun layoutPicker(night: Boolean): View {
+        val seg = FrameLayout(context).apply {
+            background = GradientDrawable().apply { cornerRadius = dp.dp(16f); setColor(if (night) 0x26FFFFFF else 0x1A000000) }
+            setPadding(dp.dpi(3f), dp.dpi(3f), dp.dpi(3f), dp.dpi(3f))
+        }
+        val pill = View(context).apply {
+            background = GradientDrawable().apply { cornerRadius = dp.dp(13f); setColor(fg) }
+            visibility = INVISIBLE
+        }
+        seg.addView(pill, LayoutParams(0, dp.dpi(26f)))
+        layoutPill = pill
+        val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        layouts.forEach { l ->
+            val chip = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp.dpi(10f), 0, dp.dpi(12f), 0)
+                isClickable = true
+                contentDescription = "Space ${l.name}"
+                isSelected = l.active
+                background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(if (night) 0x33FFFFFF else 0x1A000000), null,
+                    GradientDrawable().apply { cornerRadius = dp.dp(13f); setColor(Color.WHITE) })
+                setOnClickListener { pickLayout(l) }
+            }
+            chip.addView(ImageView(context).apply { tag = "glyph" },
+                LinearLayout.LayoutParams(dp.dpi(15f), dp.dpi(15f)).apply { rightMargin = dp.dpi(5f) })
+            chip.addView(TextView(context).apply {
+                tag = "name"
+                text = l.name
+                setTextSize(TypedValue.COMPLEX_UNIT_PX, dp.dp(12f))
+                typeface = Fonts.ui(context, 600)
+                maxLines = 1
+                maxWidth = dp.dpi(92f)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            row.addView(chip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp.dpi(26f)))
+            layoutChips += l to chip
+            colourChip(chip, l, l.active)
+        }
+        seg.addView(row, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp.dpi(26f)))
+        // the pill sits under the active chip once the chips are measured
+        row.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (layoutPicked) return@addOnLayoutChangeListener
+            val chip = layoutChips.firstOrNull { it.first.active }?.second ?: return@addOnLayoutChangeListener
+            placePill(chip)
+            pill.visibility = VISIBLE
+        }
+        return FrameLayout(context).apply { addView(seg, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp.dpi(32f), Gravity.CENTER_VERTICAL)) }
+    }
+
+    private fun placePill(chip: View) {
+        val pill = layoutPill ?: return
+        val lp = pill.layoutParams as LayoutParams
+        if (lp.width != chip.width) { lp.width = chip.width; pill.layoutParams = lp }
+        pill.translationX = chip.left.toFloat()
+    }
+
+    private fun colourChip(chip: LinearLayout, l: LayoutChoice, on: Boolean) {
+        val c = if (on) chipOnText else fg
+        (chip.findViewWithTag<TextView>("name"))?.setTextColor(c)
+        (chip.findViewWithTag<ImageView>("glyph"))?.setImageDrawable(
+            com.oneuiclone.home.settings.GlyphDrawable(com.oneuiclone.home.model.Layouts.symbolPath(l.symbol), c, dp.dpi(15f)))
+        chip.alpha = if (on) 1f else 0.85f
+    }
+
+    /** Slides the pill to the chosen layout, then closes the card as Home changes to it. */
+    private fun pickLayout(l: LayoutChoice) {
+        if (layoutPicked || picked || isDismissing) return
+        if (l.active) { dismiss(); return }
+        layoutPicked = true
+        onLayoutTap()
+        val target = layoutChips.firstOrNull { it.first === l }?.second ?: return
+        layoutChips.forEach { (c, v) -> colourChip(v, c, c === l) }
+        layoutPill?.let { pill ->
+            val fromX = pill.translationX; val fromW = pill.width
+            val toX = target.left.toFloat(); val toW = target.width
+            android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 220
+                interpolator = Easing.STANDARD
+                addUpdateListener { a ->
+                    val f = a.animatedValue as Float
+                    pill.translationX = fromX + (toX - fromX) * f
+                    val lp = pill.layoutParams as LayoutParams
+                    lp.width = (fromW + (toW - fromW) * f).toInt(); pill.layoutParams = lp
+                }
+                start()
+            }
+        }
+        // the pill's slide is seen, then the card goes as the new Home comes in
+        postDelayed({ dismiss(); onLayout(l.id) }, 170)
+    }
+
     /** Fills the previews (may come after [showAt]: history loads off the main thread). */
     fun setTiles(tiles: List<Tile>) {
         tilesRow.removeAllViews()
@@ -182,7 +304,7 @@ class HomeMenu(
     private var picked = false
 
     private fun pick(i: Int, t: Tile) {
-        if (picked || isDismissing) return
+        if (picked || layoutPicked || isDismissing) return
         when {
             t.add -> { onStyle(); dismiss() }
             t.current -> dismiss()

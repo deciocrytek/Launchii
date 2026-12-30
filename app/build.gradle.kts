@@ -17,8 +17,23 @@ android {
         applicationId = "app.launchii"
         minSdk = 33
         targetSdk = 36
-        versionCode = 350
-        versionName = "0.350"
+        versionCode = 403
+        versionName = "0.403"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            // Preserve the signing and package identity of existing sideloaded installs.
+            resValue("string", "edition_name", "GitHub")
+        }
+        create("play") {
+            dimension = "distribution"
+            applicationIdSuffix = ".play"
+            resValue("string", "edition_name", "Google Play")
+        }
     }
 
     signingConfigs {
@@ -53,9 +68,10 @@ dependencies {
     // widget picker: a recycled list stays smooth with hundreds of widgets
     implementation("androidx.recyclerview:recyclerview:1.4.0")
     // Skipii left page: pull-to-refresh gesture
-    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
+    "githubImplementation"("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     // installs src/main/baseline-prof.txt for sideloaded APKs (no Play cloud profiles)
     implementation("androidx.profileinstaller:profileinstaller:1.4.0")
     // search matching and answers (plain Kotlin) are unit tested
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

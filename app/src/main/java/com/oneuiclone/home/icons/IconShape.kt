@@ -31,13 +31,22 @@ object IconShape {
 
     val ALL = listOf(SQUIRCLE, CIRCLE, SQUARE, COOKIE, HEXAGON)
 
-    /** The saved shape (Prefs.iconShape). */
-    @Volatile var current = SQUIRCLE
+    /**
+     * The saved shape (Prefs.iconShape). A thread rendering another space's icons ahead of a switch sees that space's
+     * shape instead ([RenderScope]); every other thread sees the saved one.
+     */
+    @Volatile private var currentGlobal = SQUIRCLE
+    var current: String
+        get() = RenderScope.local.get()?.shape ?: currentGlobal
+        set(v) { currentGlobal = v }
 
     val isSquircle get() = current == SQUIRCLE
 
     /** Icons › Keep folders and widgets squircle (Prefs.keepSquircle), kept in step by Prefs. */
-    @Volatile var keepSquircle = false
+    @Volatile private var keepSquircleGlobal = false
+    var keepSquircle: Boolean
+        get() = RenderScope.local.get()?.keepSquircle ?: keepSquircleGlobal
+        set(v) { keepSquircleGlobal = v }
 
     /** The shape of folders and Launchii's widget tiles: the icon shape, or the squircle when they keep it. */
     val container get() = if (keepSquircle) SQUIRCLE else current

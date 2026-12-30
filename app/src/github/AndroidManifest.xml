@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Google search suggestions in the apps-screen search -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Check connectivity before looking up Play Store titles -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Self-update from the GitHub releases (AppUpdate); the second lets Android 12+ do it
+         without a prompt once Launchii installed itself. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <queries>
+        <!-- Minus-one left page providers: Google Discover companion bridge & Skipii -->
+        <package android:name="app.launchii.discover" />
+        <package android:name="app.lawnchair.lawnfeed" />
+        <package android:name="amirz.aidlbridge" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.skipii" />
+        <intent>
+            <action android:name="com.android.launcher3.WINDOW_OVERLAY" />
+        </intent>
+    </queries>
+    <application>
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

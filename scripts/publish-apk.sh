@@ -14,13 +14,13 @@ cd "$(dirname "$0")/.."
 export JAVA_HOME="${JAVA_HOME:-/Applications/Android Studio.app/Contents/jbr/Contents/Home}"
 GH="$(command -v gh || echo "$HOME/.local/bin/gh")"
 
-[[ "${1:-}" == "--no-build" ]] || ./gradlew assembleRelease --console=plain
+[[ "${1:-}" == "--no-build" ]] || ./gradlew :app:assembleGithubRelease --console=plain
 [[ -f signing/keystore.properties ]] || { echo "signing/keystore.properties missing: the APK would be debug-signed" >&2; exit 1; }
 
 version="$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)"
 tag="v$version"
 apk="$(mktemp -d)/Launchii.apk"
-cp app/build/outputs/apk/release/app-release.apk "$apk"
+cp app/build/outputs/apk/github/release/app-github-release.apk "$apk"
 
 if "$GH" release view "$tag" >/dev/null 2>&1; then
   "$GH" release upload "$tag" "$apk" --clobber

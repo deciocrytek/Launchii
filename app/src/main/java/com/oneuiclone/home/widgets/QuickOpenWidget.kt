@@ -12,7 +12,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.Rect
 import android.os.Bundle
 import android.os.Process
 import android.util.TypedValue
@@ -49,7 +48,7 @@ object QuickOpenWidget {
 
     fun kindOf(context: Context, provider: ComponentName): Kind? = Kind.entries.firstOrNull { provider(context, it) == provider }
 
-    /** The 2×1 widget with both: Bubble on the left, Split on the right. */
+    /** The 2×1 widget with both: Multi Bubble on the left, Split on the right. */
     fun pairProvider(context: Context) = ComponentName(context, QuickPairWidgetProvider::class.java)
 
     fun label(context: Context, kind: Kind): String =
@@ -71,7 +70,7 @@ object QuickOpenWidget {
      * it by the IconView (plateGlass). Without [frost] (other launchers, where there's no glass) the plate is dark.
      * Other launchers give their own icon shape: [mask], covering [scale] of the tile.
      */
-    fun tile(kind: Kind, size: Int, frost: Int? = null, mask: Path = IconFactory.maskPath(size.toFloat()), scale: Float = 1f): Bitmap {
+    fun tile(kind: Kind, size: Int, frost: Int? = null, mask: Path = IconFactory.maskPath(size.toFloat()), scale: Float = 1f, ink: Int = android.graphics.Color.WHITE, rim: Int = 0): Bitmap {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val s = size.toFloat()
@@ -79,7 +78,10 @@ object QuickOpenWidget {
             if (frost != null) color = frost
             else shader = android.graphics.LinearGradient(0f, 0f, s, s, 0xF2262633.toInt(), 0xF2141419.toInt(), android.graphics.Shader.TileMode.CLAMP)
         })
-        val glyph = glyph(kind, 0xFFFFFFFF.toInt())
+        if (rim != 0) c.drawPath(mask, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = (s / 65f).coerceAtLeast(1f); color = rim
+        })
+        val glyph = glyph(kind, ink)
         val g = (s * scale * 0.27f).roundToInt()
         glyph.setBounds(size / 2 - g, size / 2 - g, size / 2 + g, size / 2 + g)
         glyph.draw(c)
@@ -101,18 +103,18 @@ object QuickOpenWidget {
     private const val FROST_ALPHA = 0.45f
 
     /**
-     * The 2×1 widget's pill ([w] × [h] px): fully rounded, Bubble's glyph
+     * The 2×1 widget's pill ([w] × [h] px): fully rounded, Multi Bubble's glyph
      * on the left half and Split's on the right, a hairline between them. Frosted ([frost], over glass the view draws
      * under it) on Launchii's Home; dark elsewhere.
      */
-    fun pairTile(w: Int, h: Int, frost: Int? = null): Bitmap {
+    fun pairTile(w: Int, h: Int, frost: Int, ink: Int, rim: Int): Bitmap {
         val out = Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
-        drawPairPlate(c, w, h, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            if (frost != null) color = frost
-            else shader = android.graphics.LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), 0xF2262633.toInt(), 0xF2141419.toInt(), android.graphics.Shader.TileMode.CLAMP)
+        drawPairPlate(c, w, h, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = frost })
+        if (rim != 0) drawPairPlate(c, w, h, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = (h / 65f).coerceAtLeast(1f); color = rim
         })
-        drawPairGlyphs(c, w, h)
+        drawPairGlyphs(c, w, h, ink)
         return out
     }
 
@@ -130,18 +132,18 @@ object QuickOpenWidget {
         c.drawRoundRect(android.graphics.RectF(0f, 0f, w.toFloat(), fh), fh / 2f, fh / 2f, paint)
     }
 
-    /** Bubble's glyph on the left half, Split's on the right, a hairline between them, all white. */
-    private fun drawPairGlyphs(c: Canvas, w: Int, h: Int) {
+    /** Multi Bubble's glyph on the left half, Split's on the right, a hairline between them, in the theme ink. */
+    private fun drawPairGlyphs(c: Canvas, w: Int, h: Int, ink: Int = android.graphics.Color.WHITE) {
         val fw = w.toFloat(); val fh = h.toFloat()
         c.drawLine(fw / 2, fh * 0.3f, fw / 2, fh * 0.7f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x4DFFFFFF; strokeWidth = (fh * 0.016f).coerceAtLeast(1f)
+            color = ink; alpha = 0x4D; strokeWidth = (fh * 0.016f).coerceAtLeast(1f)
         })
         val g = fh * 0.35f
-        for (kind in listOf(Kind.BUBBLE, Kind.SPLIT)) {
+        for (kind in listOf(Kind.MULTI, Kind.SPLIT)) {
             val half = fw / 2
             // centred in the half, nudged toward the middle away from the round end
-            val x = (if (kind == Kind.BUBBLE) 0f else half) + (half - g) / 2 + (if (kind == Kind.BUBBLE) fh * 0.06f else -fh * 0.06f)
-            val glyph = if (kind == Kind.BUBBLE) BubbleGlyph(0xFFFFFFFF.toInt()) else SplitGlyph(0xFFFFFFFF.toInt())
+            val x = (if (kind == Kind.MULTI) 0f else half) + (half - g) / 2 + (if (kind == Kind.MULTI) fh * 0.06f else -fh * 0.06f)
+            val glyph = glyph(kind, ink)
             glyph.setBounds(x.roundToInt(), ((fh - g) / 2).roundToInt(), (x + g).roundToInt(), ((fh + g) / 2).roundToInt())
             glyph.draw(c)
         }
@@ -227,7 +229,7 @@ object QuickOpenWidget {
                     }
                     setViewLayoutMargin(R.id.quick_pair_split_label, RemoteViews.MARGIN_START, look.cellGapPx, TypedValue.COMPLEX_UNIT_PX)
                 }
-                setOnClickPendingIntent(R.id.quick_pair_bubble, tap(Kind.BUBBLE))
+                setOnClickPendingIntent(R.id.quick_pair_bubble, tap(Kind.MULTI))
                 setOnClickPendingIntent(R.id.quick_pair_split, tap(Kind.SPLIT))
             }
         }
@@ -246,10 +248,10 @@ object QuickOpenWidget {
     }
 
     /** Bubbles need setting up first: says what's missing and starts the setup (true while it isn't done). */
-    fun needsBubbleSetup(activity: Activity): Boolean {
+    fun needsBubbleSetup(activity: Activity, onExit: () -> Unit = {}): Boolean {
         if (AppBubbles.ready(activity)) return false
         AppBubbles.missing(activity)?.let { Toast.makeText(activity, it, Toast.LENGTH_LONG).show() }
-        AppBubbles.setUp(activity)
+        AppBubbles.setUp(activity, onCancel = onExit, onReady = onExit)
         return true
     }
 
@@ -293,7 +295,7 @@ class BubbleWidgetProvider : AppWidgetProvider() {
         QuickOpenWidget.updateRemote(context, QuickOpenWidget.Kind.BUBBLE, appWidgetId, newOptions)
 }
 
-/** The 2×1 Bubble & Split widget (Bubble on the left). */
+/** The 2×1 Multi Bubble & Split widget (Multi Bubble on the left). */
 class QuickPairWidgetProvider : AppWidgetProvider() {
     override fun onDeleted(context: Context, appWidgetIds: IntArray) = QuickOpenWidget.forget(context, appWidgetIds)
 
@@ -342,11 +344,8 @@ class QuickOpenActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val kind = QuickOpenWidget.Kind.entries.firstOrNull { it.name == intent.getStringExtra(EXTRA_KIND) } ?: QuickOpenWidget.Kind.BUBBLE
-        if (kind != QuickOpenWidget.Kind.SPLIT && QuickOpenWidget.needsBubbleSetup(this)) {
-            // asking for notifications: finish after the answer; otherwise the setup went to Settings
-            if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) finish()
-            return
-        }
+        // Stay alive for the disclosure and system prompt. Leaving for Settings also finishes us in onStop.
+        if (kind != QuickOpenWidget.Kind.SPLIT && QuickOpenWidget.needsBubbleSetup(this) { finish() }) return
         // Back closes the panel with its animation (from Android 16, onBackPressed isn't called)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
             panel?.takeIf { it.isOpen }?.close() ?: finish()
@@ -428,7 +427,7 @@ class QuickOpenActivity : Activity() {
                 f.homeIcon(d, size, night, prefs.themedIcons, prefs.themeAllApps, prefs.iconPlateAlpha, prefs.darkIcons,
                     app.key.component.packageName, prefs.minimalIcons, prefs.iconLook, prefs.iconMode,
                     prefs.iconPack, app.key.component, packFallback = com.oneuiclone.home.settings.IconThemeActivity.packFallback(prefs),
-                    maskUnthemed = prefs.iconPackMaskUnthemed).first
+                    maskUnthemed = prefs.iconPackMaskUnthemed, quiet = prefs.quietStyle).first
             }.getOrElse { plain() }
         }
 
@@ -447,7 +446,7 @@ class QuickOpenActivity : Activity() {
                 val prefs = Prefs(context)
                 val night = (context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
                 return listOf(night, prefs.themedIcons, prefs.themeAllApps, prefs.iconPlateAlpha, prefs.darkIcons,
-                    prefs.themeAppsScreen, prefs.minimalIcons, prefs.iconLook, prefs.iconMode, prefs.iconShape, prefs.comicBorder, prefs.iconShine, prefs.themeColor, prefs.themeGlyphDark, prefs.iconPack, prefs.iconPackMaskUnthemed, prefs.activePackFallbackStyle, context.resources.displayMetrics.density, com.oneuiclone.home.icons.DynamicCalendarIcon.dateStamp())
+                    prefs.themeAppsScreen, prefs.minimalIcons, prefs.iconLook, prefs.iconMode, prefs.iconShape, prefs.comicBorder, prefs.iconShine, prefs.quietStyle, prefs.themeColor, prefs.themeGlyphDark, prefs.iconPack, prefs.iconPackMaskUnthemed, prefs.activePackFallbackStyle, context.resources.displayMetrics.density, com.oneuiclone.home.icons.DynamicCalendarIcon.dateStamp())
             }
 
             /** Lists the apps and scores them (reusing [old]'s icons), draws the most used, and keeps the result. */
@@ -468,7 +467,7 @@ class QuickOpenActivity : Activity() {
                         AppInfo(com.oneuiclone.home.model.AppKey(it.componentName, serial), me, label, blank, it, appLabel = appLabel)
                     }
                     .sortedWith { a, b -> collator.compare(a.label, b.label) }
-                com.oneuiclone.home.model.PlayStoreNames.get(context).sync(list.map { it.key.component.packageName })
+                com.oneuiclone.home.ui.onlineSearch?.names(context)?.sync(list.map { it.key.component.packageName })
                 val drawn = java.util.concurrent.ConcurrentHashMap<com.oneuiclone.home.model.AppKey, Bitmap>()
                 if (old != null) list.forEach { a -> old.drawn[a.key]?.let { drawn[a.key] = it } }
                 val apps = Apps(look, list, AppUsage(context).scores(list), context, drawn)

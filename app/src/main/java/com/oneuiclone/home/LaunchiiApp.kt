@@ -16,7 +16,7 @@ class LaunchiiApp : Application() {
     override fun onCreate() {
         super.onCreate()
         com.oneuiclone.home.settings.Prefs.migrate(getSharedPreferences("home_settings", MODE_PRIVATE))
-        com.oneuiclone.home.model.PlayStoreNames.get(this)
+        com.oneuiclone.home.ui.onlineSearch?.names(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 activity.window?.peekDecorView()?.layoutDirection = View.LAYOUT_DIRECTION_LTR

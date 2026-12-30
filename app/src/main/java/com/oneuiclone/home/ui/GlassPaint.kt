@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RuntimeShader
 import android.graphics.Shader
 
 /**
@@ -13,17 +14,29 @@ import android.graphics.Shader
 class GlassPaint {
     val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private var bitmap: Bitmap? = null
+    private var toShader: BitmapShader? = null
+    private var fromBitmap: Bitmap? = null
+    private var fromShader: BitmapShader? = null
+    private var mixShader: RuntimeShader? = null
     private val local = Matrix()
+    private val fromLocal = Matrix()
 
     /** Points [paint] at [glass] for a canvas mapped to the window by [toWindow]; false when there's nothing to draw. */
-    fun aim(glass: WidgetGlass?, toWindow: Matrix): Boolean {
+    fun aim(glass: WidgetGlass?, toWindow: Matrix, hw: Boolean = true): Boolean {
         if (glass == null) return false
-        return if (overrideActive) aimBitmap(overrideBitmap, overrideScale, toWindow)
-        else aimBitmap(glass.bitmap, glass.scale, toWindow)
+        if (overrideActive) return aimBitmap(overrideBitmap, overrideScale, toWindow)
+        if (hw && glass.fadeProgress >= 0f) {
+            val from = glass.fadeFromBitmap
+            val to = glass.bitmap
+            if (from != null && to != null) {
+                return aimBlend(from, glass.fadeFromScale, to, glass.scale, glass.fadeProgress, toWindow)
+            }
+        }
+        return aimBitmap(glass.bitmap, glass.scale, toWindow)
     }
 
     /** Points [paint] at [glass]'s lighter optical crystal blur (falling back to the standard glass). */
-    fun aimCrystal(glass: WidgetGlass?, toWindow: Matrix): Boolean {
+    fun aimCrystal(glass: WidgetGlass?, toWindow: Matrix, hw: Boolean = true): Boolean {
         if (glass == null) return false
         if (overrideActive) {
             val b = overrideCrystalBitmap ?: overrideBitmap ?: return false
@@ -32,10 +45,24 @@ class GlassPaint {
         }
         val b = glass.crystalBitmap ?: glass.bitmap ?: return false
         val s = if (glass.crystalBitmap != null) glass.crystalScale else glass.scale
+        if (hw && glass.fadeProgress >= 0f) {
+            val from = if (glass.crystalBitmap != null) glass.fadeFromCrystal else glass.fadeFromBitmap
+            val fs = if (glass.crystalBitmap != null) glass.fadeFromCrystalScale else glass.fadeFromScale
+            if (from != null) return aimBlend(from, fs, b, s, glass.fadeProgress, toWindow)
+        }
         return aimBitmap(b, s, toWindow)
     }
 
     companion object {
+        private const val MIX_AGSL = """
+            uniform shader from;
+            uniform shader to;
+            uniform float t;
+            half4 main(float2 p) {
+                return mix(from.eval(p), to.eval(p), t);
+            }
+        """
+
         /**
          * Active only during a synchronous offscreen Home capture on the main thread (Recent wallpapers previews,
          * widget captures). Views that use glass read these instead of their live [WidgetGlass] without touching
@@ -84,15 +111,46 @@ class GlassPaint {
         }
     }
 
+    private fun shaderForTo(b: Bitmap): BitmapShader {
+        if (bitmap !== b || toShader == null) {
+            bitmap = b
+            toShader = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+        return toShader!!
+    }
+
+    private fun shaderForFrom(b: Bitmap): BitmapShader {
+        if (fromBitmap !== b || fromShader == null) {
+            fromBitmap = b
+            fromShader = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        }
+        return fromShader!!
+    }
+
     private fun aimBitmap(b: Bitmap?, scale: Float, toWindow: Matrix): Boolean {
-        if (b == null) return false
+        if (b == null || b.isRecycled) return false
         if (!toWindow.invert(local)) return false
         local.preScale(scale, scale)                                     // glass pixels → window → canvas
-        if (bitmap !== b) {
-            bitmap = b
-            paint.shader = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        }
-        paint.shader.setLocalMatrix(local)
+        val sh = shaderForTo(b)
+        sh.setLocalMatrix(local)
+        paint.shader = sh
+        return true
+    }
+
+    private fun aimBlend(from: Bitmap, fromScale: Float, to: Bitmap, toScale: Float, t: Float, toWindow: Matrix): Boolean {
+        if (to.isRecycled) return false
+        if (from.isRecycled) return aimBitmap(to, toScale, toWindow)
+        if (!toWindow.invert(local)) return false
+        fromLocal.set(local)
+        local.preScale(toScale, toScale)
+        fromLocal.preScale(fromScale, fromScale)
+        val ts = shaderForTo(to).apply { setLocalMatrix(local) }
+        val fs = shaderForFrom(from).apply { setLocalMatrix(fromLocal) }
+        val mix = mixShader ?: RuntimeShader(MIX_AGSL).also { mixShader = it }
+        mix.setInputShader("from", fs)
+        mix.setInputShader("to", ts)
+        mix.setFloatUniform("t", t)
+        paint.shader = mix
         return true
     }
 }
@@ -105,9 +163,11 @@ class GlassPaint {
  */
 object GlassMoves {
     private val box = android.graphics.RectF()
+    /** True while the Apps screen layer is visible; lets 100+ Apps-drawer glass icons skip pre-draw work on Home. */
+    var appsVisible = false
 
-    /** Whether [v] can be seen at all ([View.isShown], not fully see-through). Pure field reads, no native calls. */
-    fun showing(v: android.view.View): Boolean = v.alpha > 0f && v.isShown
+    /** Whether [v] can be seen at all ([View.isShown], not fully see-through). Fast-rejects invisible views. */
+    fun showing(v: android.view.View): Boolean = v.alpha > 0f && v.visibility == android.view.View.VISIBLE && v.isShown
 
     /**
      * Whether [v] must redraw: [toWindow] gets its mapping to the window now; true when that differs from [drawnAt]
@@ -161,7 +221,7 @@ class GlassView(context: android.content.Context, private val glass: WidgetGlass
 
     override fun onDraw(canvas: android.graphics.Canvas) {
         drawnAt.reset(); transformMatrixToGlobal(drawnAt)
-        if (glassPaint.aim(glass, drawnAt)) canvas.drawPaint(glassPaint.paint)
+        if (glassPaint.aim(glass, drawnAt, canvas.isHardwareAccelerated)) canvas.drawPaint(glassPaint.paint)
         canvas.drawPaint(fillPaint)
     }
 }

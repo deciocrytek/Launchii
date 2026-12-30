@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The 2×2 Layouts widget (widgets/LayoutsWidget.kt): a tile per layout, the one in use filled; a tap switches Home -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="110dp"
+    android:minHeight="110dp"
+    android:targetCellWidth="2"
+    android:targetCellHeight="2"
+    android:resizeMode="none"
+    android:widgetCategory="home_screen"
+    android:updatePeriodMillis="0"
+    android:initialLayout="@layout/layouts_grid_widget"
+    android:previewImage="@drawable/layouts_grid_widget_preview"
+    android:description="@string/layouts_grid_widget_description" />

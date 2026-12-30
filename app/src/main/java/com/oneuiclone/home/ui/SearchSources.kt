@@ -23,9 +23,8 @@ import java.util.concurrent.Executors
  * Off-main-thread sources for search, alive as long as the launcher: what to suggest before anything is typed
  * (app usage scores and contacts) and the contacts matching a query (READ_CONTACTS).
  *
- * Suggestions are a [Snapshot] worked out in the background and only replaced while search isn't on screen
- * ([refresh] from onStop, at most every [REFRESH_MS]); each search takes the snapshot as it opens, so nothing
- * reshuffles in front of the user. The snapshot is saved, so a restarted launcher shows the same thing.
+ * App scores are refreshed in the background at most every [REFRESH_MS]. Play also checks starred contacts
+ * when opening search. The saved [Snapshot] lets a restarted launcher show suggestions immediately.
  */
 class SearchSources(
     private val context: Context,
@@ -234,18 +233,37 @@ class SearchSources(
             "${ContactsContract.Contacts.STARRED} DESC, ${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} COLLATE LOCALIZED ASC", 50)
             .sortedBy { if (it.name.startsWith(q, ignoreCase = true)) 0 else 1 }.take(MAX_MATCHES).map { it.contact() }
 
-    /**
-     * Most likely to be wanted first: contacts opened from search before, starred ones, then people from recent
-     * conversations (messaging apps' conversation shortcuts), then whoever was contacted or edited most recently.
+    /** Play checks favorites when Search opens, independently of the six-hour app score cache.
+     * This also handles grants in setup or Android Settings and changes made in the Contacts app.
      */
+    fun refreshContacts(done: (List<Contact>) -> Unit) {
+        if (!contactsAllowed) return
+        work {
+            val contacts = if (contactsAllowed) suggestedContacts(MAX_SUGGESTED) else emptyList()
+            post {
+                val visible = if (contactsAllowed) contacts else emptyList()
+                snapshot = Snapshot(snapshot.scores, visible)
+                done(visible)
+            }
+        }
+    }
+
+    /** Fill any remaining places with conversations and then recently updated contacts. */
     private fun suggestedContacts(max: Int): List<Contact> {
         val out = LinkedHashMap<Long, Row>()
         fun add(list: List<Row>) { for (c in list) if (out.size < max) out.putIfAbsent(c.id, c) }
-        opened.all.entries.sortedByDescending { it.value as? Int ?: 0 }.forEach { (uri, _) ->
-            if (out.size < max) add(read(Uri.parse(uri), null, null, 1))
-        }
-        if (out.size < max) add(read(ContactsContract.Contacts.CONTENT_URI, "${ContactsContract.Contacts.STARRED}=1",
-            "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} COLLATE LOCALIZED ASC", max))
+        add(priorityContacts(max,
+            favorites = {
+                read(ContactsContract.Contacts.CONTENT_URI, "${ContactsContract.Contacts.STARRED}=1",
+                    "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} COLLATE LOCALIZED ASC", max).asSequence()
+            },
+            history = {
+                opened.all.entries.sortedByDescending { it.value as? Int ?: 0 }.asSequence()
+                    .mapNotNull { (uri, _) -> read(Uri.parse(uri), null, null, 1).firstOrNull() }
+            },
+            id = Row::id
+        ))
+        if (out.size == max) return out.values.map { it.contact() }
         for (name in conversationNames()) {
             if (out.size >= max) break
             add(read(Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_FILTER_URI, Uri.encode(name)), null, null, 3)

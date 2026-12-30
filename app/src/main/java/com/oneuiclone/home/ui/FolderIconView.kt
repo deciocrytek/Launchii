@@ -9,7 +9,6 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import com.oneuiclone.home.device.DeviceProfile
-import com.oneuiclone.home.icons.IconFactory
 import com.oneuiclone.home.icons.IconShape
 
 /**
@@ -20,6 +19,13 @@ open class FolderIconView(context: Context, dp: DeviceProfile) : IconView(contex
 
     companion object {
         const val DEFAULT_BG = 0x99FCFCFF.toInt()          // folder_icon_default_background_color
+        /** Default Blur style, before any per-folder colour or transparency adjustment. */
+        val defaultGlassTint: Int
+            get() {
+                val opacity = 1f - com.oneuiclone.home.widgets.WidgetStyles.FOLDER_DEFAULT_TRANSPARENCY / 100f
+                return androidx.core.graphics.ColorUtils.setAlphaComponent(DEFAULT_BG, (android.graphics.Color.alpha(DEFAULT_BG) * opacity).toInt())
+            }
+
         /** FolderStyle.IconColorId: white, blue, green, orange, yellow (close_folder_color1..5). */
         val PALETTE = intArrayOf(0x99FCFCFF.toInt(), 0x99AACFEE.toInt(), 0x9999DCC8.toInt(), 0x99EFC898.toInt(), 0x99F3E1AB.toInt())
         const val GRID = 3
@@ -50,6 +56,11 @@ open class FolderIconView(context: Context, dp: DeviceProfile) : IconView(contex
         const val PIXEL_OFFSET_TWO = 0.26f
         const val PIXEL_OFFSET_THREE = 0.27f
         const val PIXEL_SIZE_ONE = 0.52f
+        /**
+         * The icon theme draws no plate round the apps (Minimal, Minimal Colour, Quiet Current; Prefs.bareIcons, kept in
+         * step by Prefs): folders draw no plate either, just their apps (0.362, the user asked).
+         */
+        @Volatile var bare = false
         /** Prefs.popupFolders, kept in step by Prefs: which grid the folder opens in (Pixel's preview shows its top left). */
         @Volatile var popupFolders = false
 
@@ -168,7 +179,7 @@ open class FolderIconView(context: Context, dp: DeviceProfile) : IconView(contex
         drawnAt.reset(); transformMatrixToGlobal(drawnAt)
         val at = glassFixed
         if (at != null) glassAt.set(at) else { glassAt.set(drawnAt); glassAt.preTranslate(left.toFloat(), top.toFloat()) }
-        if (glassPaint.aim(glass, glassAt)) {
+        if (glassPaint.aim(glass, glassAt, canvas.isHardwareAccelerated)) {
             glassPaint.paint.alpha = (255 * containerAlpha).toInt()
             canvas.drawPath(path, glassPaint.paint)
         }
@@ -178,6 +189,19 @@ open class FolderIconView(context: Context, dp: DeviceProfile) : IconView(contex
         if (tint != prevColor) fillPaint.color = tint
         fillPaint.alpha = (android.graphics.Color.alpha(tint) * containerAlpha * fillOpacity).toInt()
         canvas.drawPath(path, fillPaint)
+        if (tint == com.oneuiclone.home.icons.Neumorph.CLAY_FOLDER) {
+            val prevW = rimPaint.strokeWidth
+            com.oneuiclone.home.icons.Neumorph.drawFolderRecessRim(
+                canvas, com.oneuiclone.home.icons.Neumorph.Style.CLOUD_CLAY, path, iconSize.toFloat(), rimPaint,
+            )
+            rimPaint.strokeWidth = prevW
+        } else if (tint == com.oneuiclone.home.icons.Neumorph.OBSIDIAN_FOLDER) {
+            val prevW = rimPaint.strokeWidth
+            com.oneuiclone.home.icons.Neumorph.drawFolderRecessRim(
+                canvas, com.oneuiclone.home.icons.Neumorph.Style.OBSIDIAN_TACTILE, path, iconSize.toFloat(), rimPaint,
+            )
+            rimPaint.strokeWidth = prevW
+        }
         if (tint != prevColor) fillPaint.color = prevColor
     }
 
@@ -326,7 +350,7 @@ open class FolderIconView(context: Context, dp: DeviceProfile) : IconView(contex
         ensureShape()
         canvas.save()
         canvas.translate(left.toFloat(), top.toFloat())
-        if (containerAlpha > 0f) drawContainer(canvas, left, top)
+        if (containerAlpha > 0f && !bare) drawContainer(canvas, left, top)
         if (previewAlpha > 0f) {
             bmpPaint.alpha = (255 * previewAlpha).toInt()
             for (i in 0 until minOf(previewSlots, previews.size)) {
@@ -346,8 +370,6 @@ open class FolderIconView(context: Context, dp: DeviceProfile) : IconView(contex
     protected fun drawPreview(canvas: Canvas, b: Bitmap, rect: RectF, @Suppress("UNUSED_PARAMETER") left: Int, @Suppress("UNUSED_PARAMETER") top: Int) {
         shaped.draw(canvas, b, rect, bmpPaint)
     }
-
-    fun iconRectOnScreen(out: Rect) = iconBoundsOnScreen(out)
 
     /** While set (by [renderIcon]): icon → window for the glass, in place of where the icon is drawn now. */
     protected var glassFixed: Matrix? = null

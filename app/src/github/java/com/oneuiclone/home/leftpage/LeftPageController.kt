@@ -9,24 +9,28 @@ import android.widget.FrameLayout
 import com.oneuiclone.home.motion.Easing
 import com.oneuiclone.home.settings.Prefs
 import com.oneuiclone.home.ui.BackgroundController
-import com.oneuiclone.home.ui.PagedView
+import com.oneuiclone.home.HomeFeed
+import com.oneuiclone.home.settings.leftPage
+import com.oneuiclone.home.settings.LEFT_OFF
+import com.oneuiclone.home.settings.LEFT_SKIPII
+import com.oneuiclone.home.settings.LEFT_DISCOVER
 import kotlin.math.abs
 
 /**
  * Coordinates Launchii's minus-one ("Left") page:
- * - [Prefs.LEFT_OFF]: disabled (page 0 keeps One UI's standard overscroll bounce)
- * - [Prefs.LEFT_DISCOVER]: Google Discover via [DiscoverOverlayClient], or [DiscoverSetupView] until the companion is installed
- * - [Prefs.LEFT_SKIPII]: native [SkipiiFeedView] backed by Skipii's `com.skipii.homefeed` IPC provider
+ * - [LEFT_OFF]: disabled (page 0 keeps One UI's standard overscroll bounce)
+ * - [LEFT_DISCOVER]: Google Discover via [DiscoverOverlayClient], or [DiscoverSetupView] until the companion is installed
+ * - [LEFT_SKIPII]: native [SkipiiFeedView] backed by Skipii's `com.skipii.homefeed` IPC provider
  */
 class LeftPageController(
     private val activity: Activity,
-    private val leftLayer: FrameLayout,
+    override val leftLayer: FrameLayout,
     private val homeLayer: FrameLayout,
     private val background: BackgroundController,
     private val canOpenNow: () -> Boolean,
-) : PagedView.LeftPageDelegate {
+) : HomeFeed {
 
-    private var mode = Prefs.LEFT_OFF
+    private var mode = LEFT_OFF
     private var topInset = 0
     private var bottomInset = 0
 
@@ -36,16 +40,25 @@ class LeftPageController(
     private var inProcessProgress = 0f
     private var settleAnim: ValueAnimator? = null
     private var draggingDiscoverOverlay = false
+    private var layersActive = false
+
+    private fun setTransitionLayers(active: Boolean) {
+        if (layersActive == active) return
+        layersActive = active
+        val type = if (active) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE
+        // Keep homeLayer on LAYER_TYPE_NONE so window-locked glass views update cleanly without full-screen FBO churn.
+        leftLayer.setLayerType(type, null)
+    }
 
     val discover: DiscoverOverlayClient = DiscoverOverlayClient(
         activity = activity,
         onScrollChanged = { p ->
-            if (mode == Prefs.LEFT_DISCOVER) {
+            if (mode == LEFT_DISCOVER) {
                 applyDiscoverHomeShift(p)
             }
         },
         onStatusChanged = { ready ->
-            if (mode == Prefs.LEFT_DISCOVER) {
+            if (mode == LEFT_DISCOVER) {
                 if (ready && inProcessProgress > 0f) {
                     // Companion just connected while user had the setup card open — close setup and show Discover!
                     setInProcessProgress(0f)
@@ -56,40 +69,41 @@ class LeftPageController(
         },
     )
 
-    val isOpen: Boolean
-        get() = inProcessProgress > 0.01f || (mode == Prefs.LEFT_DISCOVER && discover.isOverlayOpen)
+    override val isOpen: Boolean
+        get() = inProcessProgress > 0.01f || (mode == LEFT_DISCOVER && discover.isOverlayOpen)
 
-    val isActive: Boolean
+    override val isActive: Boolean
         get() = isOpen || settleAnim?.isRunning == true || draggingDiscoverOverlay
 
     override val hasLeftPage: Boolean
-        get() = mode != Prefs.LEFT_OFF && canOpenNow()
+        get() = mode != LEFT_OFF && canOpenNow()
 
-    fun setMode(newMode: String) {
+    override fun refreshMode(prefs: Prefs) {
+        val newMode = prefs.leftPage
         if (mode == newMode) {
-            if (mode == Prefs.LEFT_DISCOVER) discover.setEnabled(true)
+            if (mode == LEFT_DISCOVER) discover.setEnabled(true)
             return
         }
         close(animate = false)
         mode = newMode
         leftLayer.removeAllViews()
         leftLayer.visibility = View.GONE
-        discover.setEnabled(mode == Prefs.LEFT_DISCOVER)
-        if (mode == Prefs.LEFT_SKIPII) {
+        discover.setEnabled(mode == LEFT_DISCOVER)
+        if (mode == LEFT_SKIPII) {
             ensureSkipiiView()
-        } else if (mode == Prefs.LEFT_DISCOVER) {
+        } else if (mode == LEFT_DISCOVER) {
             ensureDiscoverSetupView()
         }
     }
 
-    fun applyInsets(top: Int, bottom: Int) {
+    override fun applyInsets(top: Int, bottom: Int) {
         topInset = top
         bottomInset = bottom
         skipiiView?.applyInsets(top, bottom)
     }
 
-    fun close(animate: Boolean = true) {
-        if (mode == Prefs.LEFT_DISCOVER && discover.isOverlayOpen) {
+    override fun close(animate: Boolean) {
+        if (mode == LEFT_DISCOVER && discover.isOverlayOpen) {
             discover.closeOverlay(animate = animate)
         }
         if (inProcessProgress > 0f || settleAnim?.isRunning == true) {
@@ -100,7 +114,7 @@ class LeftPageController(
         }
     }
 
-    fun onBack(): Boolean {
+    override fun onBack(): Boolean {
         if (!isOpen) return false
         close(animate = true)
         return true
@@ -110,7 +124,7 @@ class LeftPageController(
 
     override fun onLeftDragStart() {
         settleAnim?.cancel()
-        if (mode == Prefs.LEFT_DISCOVER && discover.isReady) {
+        if (mode == LEFT_DISCOVER && discover.isReady) {
             draggingDiscoverOverlay = true
             discover.startScroll()
         } else {
@@ -160,26 +174,27 @@ class LeftPageController(
 
     // ---------------- Lifecycle forwarding ----------------
 
-    fun onStart() = discover.onStart()
-    fun onResume() {
+    override fun onStart() = discover.onStart()
+    override fun onResume() {
         CompanionInstaller.onResumed(activity)
         discover.onResume()
         discoverSetupView?.syncState()
-        if (mode == Prefs.LEFT_SKIPII && inProcessProgress >= 0.99f) {
+        if (mode == LEFT_SKIPII && inProcessProgress >= 0.99f) {
             skipiiView?.onPageShown()
         }
     }
-    fun onPause() = discover.onPause()
-    fun onStop() = discover.onStop()
-    fun onAttachedToWindow() = discover.onAttachedToWindow()
-    fun onDetachedFromWindow() = discover.onDetachedFromWindow()
-    fun onConfigurationChanged() = discover.onConfigurationChanged()
-    fun onUiModeChanged() {
+    override fun onPause() = discover.onPause()
+    override fun onStop() = discover.onStop()
+    override fun onAttachedToWindow() = discover.onAttachedToWindow()
+    override fun onDetachedFromWindow() = discover.onDetachedFromWindow()
+    override fun onConfigurationChanged() = discover.onConfigurationChanged()
+    override fun onUiModeChanged() {
         skipiiView?.onUiModeChanged()
         discoverSetupView?.syncState()
     }
-    fun destroy() {
+    override fun destroy() {
         settleAnim?.cancel()
+        setTransitionLayers(false)
         discover.destroy()
     }
 
@@ -250,10 +265,10 @@ class LeftPageController(
 
     private fun prepareActiveInProcessView() {
         when (mode) {
-            Prefs.LEFT_SKIPII -> {
+            LEFT_SKIPII -> {
                 ensureSkipiiView().onPageShown()
             }
-            Prefs.LEFT_DISCOVER -> {
+            LEFT_DISCOVER -> {
                 ensureDiscoverSetupView().syncState()
             }
         }
@@ -264,6 +279,7 @@ class LeftPageController(
         val clamped = p.coerceIn(0f, 1f)
         inProcessProgress = clamped
         val w = homeLayer.width.toFloat().coerceAtLeast(1f)
+        setTransitionLayers(clamped > 0f && clamped < 1f)
         if (clamped > 0f) {
             if (leftLayer.visibility != View.VISIBLE) leftLayer.visibility = View.VISIBLE
             leftLayer.translationX = (clamped - 1f) * w
@@ -283,6 +299,7 @@ class LeftPageController(
 
     private fun applyDiscoverHomeShift(p: Float) {
         val clamped = p.coerceIn(0f, 1f)
+        setTransitionLayers(clamped > 0f && clamped < 1f)
         val w = homeLayer.width.toFloat().coerceAtLeast(1f)
         homeLayer.translationX = clamped * w * 0.35f
         homeLayer.alpha = (1f - clamped * 0.65f).coerceIn(0f, 1f)
@@ -293,7 +310,7 @@ class LeftPageController(
         val start = inProcessProgress
         if (abs(start - target) < 0.001f) {
             setInProcessProgress(target)
-            if (target >= 1f && mode == Prefs.LEFT_SKIPII) skipiiView?.onPageShown()
+            if (target >= 1f && mode == LEFT_SKIPII) skipiiView?.onPageShown()
             return
         }
         val duration = (220 + (abs(target - start) * 180)).toLong()
@@ -305,7 +322,7 @@ class LeftPageController(
                 override fun onAnimationEnd(animation: Animator) {
                     if (settleAnim === animation) settleAnim = null
                     setInProcessProgress(target)
-                    if (target >= 1f && mode == Prefs.LEFT_SKIPII) skipiiView?.onPageShown()
+                    if (target >= 1f && mode == LEFT_SKIPII) skipiiView?.onPageShown()
                 }
             })
             start()

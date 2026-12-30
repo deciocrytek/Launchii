@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicLong
  * or when the phone's locale changes. Apps absent from Play Store (HTTP 404, such as system or sideloaded apps) are
  * remembered in [checked] so they aren't re-queried on every launch.
  */
-class PlayStoreNames private constructor(private val appContext: Context) {
+internal class PlayStoreNames private constructor(private val appContext: Context) : StoreNames {
 
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
@@ -53,20 +53,20 @@ class PlayStoreNames private constructor(private val appContext: Context) {
     @Volatile private var retryAfterMs = 0L
 
     /** Monotonic counter incremented whenever the cached names map changes. */
-    val version: Long get() = versionCounter.get()
+    override val version: Long get() = versionCounter.get()
 
     init {
         coordinator.execute { loadFromDisk() }
     }
 
     /** Cached Play Store title for [pkg], or null if unknown / not listed on Play Store. */
-    fun get(pkg: String): String? = names[pkg]
+    override fun get(pkg: String): String? = names[pkg]
 
-    fun addListener(listener: () -> Unit) {
+    override fun addListener(listener: () -> Unit) {
         listeners += listener
     }
 
-    fun removeListener(listener: () -> Unit) {
+    override fun removeListener(listener: () -> Unit) {
         listeners -= listener
     }
 
@@ -74,7 +74,7 @@ class PlayStoreNames private constructor(private val appContext: Context) {
      * Immediately caches a Play Store [title] discovered outside the background sync (e.g. from live Play Store hero
      * search in AppsSearch), making it searchable right away and persisting it to disk.
      */
-    fun remember(pkg: String, title: String) {
+    override fun remember(pkg: String, title: String) {
         val clean = title.trim()
         if (pkg.isEmpty() || clean.isEmpty()) return
         val prev = names.put(pkg, clean)
@@ -94,7 +94,7 @@ class PlayStoreNames private constructor(private val appContext: Context) {
      * Ensures every package in [packages] has a fresh Play Store lookup cached. Packages in [forcePackages] (newly
      * installed or updated) are always re-checked; uninstalled packages are pruned from the cache.
      */
-    fun sync(packages: Collection<String>, forcePackages: Set<String> = emptySet()) {
+    override fun sync(packages: Collection<String>, forcePackages: Set<String>) {
         val snapshot = packages.filterTo(LinkedHashSet()) { it.isNotEmpty() }
         if (snapshot.isEmpty()) return
         val forced = if (forcePackages.isEmpty()) emptySet() else HashSet(forcePackages)
@@ -105,7 +105,7 @@ class PlayStoreNames private constructor(private val appContext: Context) {
      * Cheap main-thread resume hook: does nothing unless a previous sync was deferred (e.g. offline or rate-limited)
      * and the retry cooldown has elapsed.
      */
-    fun syncIfNeeded(packages: () -> Collection<String>) {
+    override fun syncIfNeeded(packages: () -> Collection<String>) {
         if (!hasPending || System.currentTimeMillis() < retryAfterMs) return
         val list = packages()
         if (list.isNotEmpty()) sync(list)

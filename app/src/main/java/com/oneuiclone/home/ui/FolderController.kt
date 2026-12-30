@@ -570,7 +570,7 @@ class FolderController(
             previewRect.offset(iconRect.left.toFloat(), iconRect.top.toFloat())
             val to = RectF(p.iconRectInPanel(target))
             // (with the see-through themes the closed 1×1 folder shows the symbol alone; large folders show full icons)
-            val fly = FlyingIcon(context, target.icon, if (large != null) null else target.appInfo?.previewIcon)
+            val fly = FlyingIcon(context, target, if (large != null) null else target.appInfo?.previewIcon)
             overlay.addView(fly, FrameLayout.LayoutParams(dp.iconSizePx, dp.iconSizePx))
             fliers += Flier(fly, RectF(previewRect), to)
             target.iconVisible = false
@@ -613,6 +613,8 @@ class FolderController(
                     val tint = (if (open) tint0 - ms / 140f else 1f - e / 0.12f).coerceIn(0f, 1f)
                     shownTint = tint
                     p.setReveal(e, tint)
+                    // a plate-less folder icon: the card fades away as it lands, leaving only the apps flying home
+                    if (FolderIconView.bare) p.alpha = (e / 0.2f).coerceIn(0f, 1f)
                 } else p.alpha = e.coerceIn(0f, 1f)
                 // container bitmap: scales with the panel, fades over BG_FADE_DURATION after BG_FADE_DELAY (open) / 60 ms (close)
                 val bsX = (tray.width() / srcSize.toFloat() - 1f) * e + 1f
@@ -621,7 +623,8 @@ class FolderController(
                 bgCopy.x = iconRect.left + (tray.left - iconRect.left) * e
                 bgCopy.y = iconRect.top + (tray.top - iconRect.top) * e
                 bgCopy.moved()
-                bgCopy.alpha = if (open) 1f - ((ms - BG_FADE_DELAY) / BG_FADE_DURATION).coerceIn(0f, 1f) else (ms / 60f).coerceIn(0f, 1f)
+                bgCopy.alpha = (if (open) 1f - ((ms - BG_FADE_DELAY) / BG_FADE_DURATION).coerceIn(0f, 1f) else (ms / 60f).coerceIn(0f, 1f)) *
+                    (if (FolderIconView.bare) e.coerceIn(0f, 1f) else 1f)
                 // flying icons
                 for (fl in fliers) {
                     val l = fl.from.left + (fl.to.left - fl.from.left) * e
@@ -703,15 +706,19 @@ class FolderController(
      * [bmp] as the folder opens ([mix] 0 at the folder icon, 1 in the open folder), so the plates fade in and out with
      * the flight rather than snapping away as the close lands (user, 0.244).
      */
-    private class FlyingIcon(context: Context, private val bmp: Bitmap?, preview: Bitmap? = null) : View(context) {
+    internal class FlyingIcon(context: Context, target: IconView, preview: Bitmap? = null) : View(context) {
+        private val bmp = target.icon
+        private val shadow = target.outerShadow()
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         private val shaped = com.oneuiclone.home.icons.ShapedIcon()
         private val preview = preview?.takeIf { it !== bmp }
         var mix = 1f
-            set(v) { if (field != v) { field = v; if (preview != null) invalidate() } }
+            set(v) { if (field != v) { field = v; if (preview != null || shadow != null) invalidate() } }
         private val dst = Rect()
         override fun onDraw(canvas: Canvas) {
             dst.set(0, 0, width, height)
+            // The tiny preview has no cast shadow. Match both endpoints, including mid-flight reversals.
+            shadow?.draw(canvas, 0f, 0f, (255 * mix).roundToInt())
             val p = preview
             if (p == null) { paint.alpha = 255; bmp?.let { shaped.draw(canvas, it, dst, paint) }; return }
             if (mix < 1f) { paint.alpha = (255 * (1f - mix)).toInt(); shaped.draw(canvas, p, dst, paint) }

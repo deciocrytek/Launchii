@@ -54,6 +54,7 @@ class StateController(
         dragging = true
         apps.visibility = View.VISIBLE
         home.visibility = View.VISIBLE
+        GlassMoves.appsVisible = true
         // composite cached layers while scaling/fading (no per-frame redraw of every icon)
         home.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         apps.setLayerType(View.LAYER_TYPE_HARDWARE, null)
@@ -135,6 +136,7 @@ class StateController(
         // settle exactly
         setScreen(apps, showApps)
         setScreen(home, !showApps)
+        GlassMoves.appsVisible = showApps
         background.set(BackgroundController.Kind.APPS, if (showApps) 1f else 0f)
         f = 0f
         if (newState != state) {

@@ -55,7 +55,9 @@ object LiveWallpaper {
     }
 
     /** The opening animations the wallpaper draws: Aura (0.177), Shutter/Orbit/Anticipate/Scan/Mist (0.178), and Silk Bloom (0.302). */
-    enum class Kind { AURA, SHUTTER, ORBIT, ANTICIPATE, SCAN, MIST, SILK_BLOOM }
+    enum class Kind { AURA, SHUTTER, ORBIT, ANTICIPATE, SCAN, MIST, SILK_BLOOM,
+        /** The copy of Floating Sheet Met's card under Home (0.399): Android fades Home's window, never this one. */
+        SHEET }
 
     /**
      * An opening animation drawn over the picture from the tap until the app covers the wallpaper. Android fades
@@ -64,19 +66,35 @@ object LiveWallpaper {
      * the tap (uptime); [splash]: the app's splash colour (Shutter).
      */
     class OpenEffect(val kind: Kind, val icon: Bitmap, val fromX: Float, val fromY: Float, val fromSize: Float,
-                     val startAt: Long, val splash: Int = Color.WHITE) {
+                     val startAt: Long, val splash: Int = Color.WHITE,
+                     val shadow: com.oneuiclone.home.icons.Neumorph.OuterShadow? = null) {
         /** Uptime its fade-out began, or 0 while it's up. */
         @Volatile var endAt = 0L
         /** Shutter: the full icon in its splash circle, once loaded (otherwise the Home icon grows). */
         @Volatile var splashIcon: Bitmap? = null
         @Volatile var splashIconAt = 0L
+        /** Sheet: the clock it shares with Home's card, and whether the wallpaper blurs and dims too (not when it already is). */
+        var arrival: com.oneuiclone.home.motion.AppArrival? = null
+        var soft = true
+        /** Sheet: [splashIcon]'s size next to the splash's 160 dp circle. */
+        @Volatile var splashIconScale = 1f
     }
 
     /** Set just before a new picture is written (a recent wallpaper picked from Home's menu): the engine crossfades to it. */
     @Volatile var crossfadeNext = false
 
-    /** Length of that crossfade (sine in-out); Home's frosted icons and widgets fade over the same. */
+    /** Length of a recent-wallpaper crossfade (sine in-out); Space switches override to 420 ms STANDARD to match playHomeSwap. */
     const val CROSSFADE_MS = 800L
+    const val SPACE_CROSSFADE_MS = 420L
+    /** Delay before notifying SystemUI of new WallpaperColors after a Space switch so Monet RRO commits don't freeze immediate taps. */
+    const val SPACE_COLORS_SETTLE_MS = 2200L
+    @Volatile var crossfadeDurationMs = CROSSFADE_MS
+    @Volatile var crossfadeStandardCurve = false
+
+    fun setNextCrossfadeStyle(durationMs: Long = CROSSFADE_MS, standardCurve: Boolean = false) {
+        crossfadeDurationMs = durationMs
+        crossfadeStandardCurve = standardCurve
+    }
 
     /**
      * The engine has the new picture and is holding the old one on screen until Home's frosted copy of the new one
@@ -95,6 +113,24 @@ object LiveWallpaper {
         val now = android.os.SystemClock.uptimeMillis()
         crossfadeStartedAt = now
         engines.forEach { it.beginFade(now) }
+        return true
+    }
+
+    /**
+     * Main thread: immediately crossfades active engines to a pre-uploaded GPU bitmap from [WallpaperHistory]'s
+     * Space warm cache, starting on the current clock so [WidgetGlass] fades in lockstep with zero decode delay.
+     * Returns true if at least one engine took the fast path.
+     */
+    fun crossfadeTo(hwBitmap: Bitmap, lockHw: Bitmap?, colors: WallpaperColors?,
+                    durationMs: Long = SPACE_CROSSFADE_MS, standardCurve: Boolean = true): Boolean {
+        if (engines.isEmpty() || hwBitmap.isRecycled) return false
+        crossfadeNext = false
+        crossfadeHeld.set(false)
+        crossfadeDurationMs = durationMs
+        crossfadeStandardCurve = standardCurve
+        val now = android.os.SystemClock.uptimeMillis()
+        crossfadeStartedAt = now
+        engines.forEach { it.beginDirectFade(hwBitmap, lockHw, colors, now) }
         return true
     }
 
@@ -254,12 +290,16 @@ class LiveWallpaperService : WallpaperService() {
                 }
             }
             if (crossfading) {
-                // wait until the crossfade finishes so SystemUI's Monet RRO update doesn't churn mid-animation
+                // wait until the crossfade finishes (and for Space switches, until interaction settles)
+                // so SystemUI's Monet RRO update doesn't stall mid-animation or freeze an immediate app launch
                 pendingColorsNotify = true
+                pendingColorsSpaceDelay = LiveWallpaper.crossfadeStandardCurve
                 handler.removeCallbacks(colorsNotifyFallback)
-                handler.postDelayed(colorsNotifyFallback, CROSSFADE_HOLD_MS + LiveWallpaper.CROSSFADE_MS + 200L)
+                val extra = if (pendingColorsSpaceDelay) LiveWallpaper.SPACE_COLORS_SETTLE_MS else 200L
+                handler.postDelayed(colorsNotifyFallback, CROSSFADE_HOLD_MS + LiveWallpaper.crossfadeDurationMs + extra)
             } else {
                 pendingColorsNotify = false
+                pendingColorsSpaceDelay = false
                 handler.removeCallbacks(colorsNotifyFallback)
                 notifyColorsChanged()
             }
@@ -296,7 +336,11 @@ class LiveWallpaperService : WallpaperService() {
             this.visible = visible
             if (!isPreview) LiveWallpaper.visibilityChanged()
             if (visible) requestDraw()
-            else handler.post { flushColorsNotify() }
+            else handler.post {
+                // For Space switches, don't rush Monet RRO commit right as an app is launching over Home;
+                // let the settle timer fire quietly once the launched app is already open.
+                if (!pendingColorsSpaceDelay) flushColorsNotify()
+            }
         }
 
         override fun onDestroy() {
@@ -343,15 +387,18 @@ class LiveWallpaperService : WallpaperService() {
                     c.drawColor(Color.BLACK)
                     val from = fadeFrom
                     if (effect == null && from != null && !locked) {
-                        // a recent wallpaper picked from Home's menu: the old picture fades off the new one
-                        val p = if (fadeAt == 0L) 0f else ((android.os.SystemClock.uptimeMillis() - fadeAt) / CROSSFADE_MS).coerceIn(0f, 1f)
+                        // a recent wallpaper or Space switch: the old picture fades off the new one
+                        val dur = LiveWallpaper.crossfadeDurationMs.toFloat().coerceAtLeast(1f)
+                        val p = if (fadeAt == 0L) 0f else ((android.os.SystemClock.uptimeMillis() - fadeAt) / dur).coerceIn(0f, 1f)
                         c.drawBitmap(b, matrix, paint)
                         if (p < 1f) {
                             val f = max(w / from.width, h / from.height)
                             fadeMatrix.setScale(f, f)
                             fadeMatrix.postTranslate((w - from.width * f) / 2f, (h - from.height * f) / 2f)
                             fadeMatrix.postScale(z, z, w / 2f, h / 2f)
-                            fadePaint.alpha = (255 * (1f - com.oneuiclone.home.motion.Easing.SINE_IN_OUT_33.getInterpolation(p))).toInt()
+                            val interp = if (LiveWallpaper.crossfadeStandardCurve) com.oneuiclone.home.motion.Easing.STANDARD
+                                else com.oneuiclone.home.motion.Easing.SINE_IN_OUT_33
+                            fadePaint.alpha = (255 * (1f - interp.getInterpolation(p))).toInt()
                             c.drawBitmap(from, fadeMatrix, fadePaint)
                             // the next step: only while it's actually drawn (locked, an effect or no surface pause the
                             // loop; whatever draws next picks it up again, on the same clock)
@@ -360,12 +407,21 @@ class LiveWallpaperService : WallpaperService() {
                             fadeFrom = null
                             fadeFinished = true
                         }
-                    } else if (effect == null) c.drawBitmap(b, matrix, paint) else painter.draw(c, b, matrix, effect, w, h, minZoom = 1f / (baseScale * drawZoom))
+                    } else if (effect == null) c.drawBitmap(b, matrix, paint) else painter.draw(c, b, matrix, effect, w, h,
+                        now = if (effect.kind == LiveWallpaper.Kind.SHEET && effectFrameAt != 0L) effectFrameAt else android.os.SystemClock.uptimeMillis(),
+                        minZoom = 1f / (baseScale * drawZoom))
                 } finally {
                     holder.unlockCanvasAndPost(c)
                 }
             }
-            if (fadeFinished) flushColorsNotify()
+            if (fadeFinished) {
+                if (pendingColorsSpaceDelay) {
+                    handler.removeCallbacks(colorsNotifyFallback)
+                    handler.postDelayed(colorsNotifyFallback, LiveWallpaper.SPACE_COLORS_SETTLE_MS)
+                } else {
+                    flushColorsNotify()
+                }
+            }
         }
 
         // ---- Crossfade to a picked recent wallpaper (drawing thread) ----
@@ -374,10 +430,13 @@ class LiveWallpaperService : WallpaperService() {
         @Volatile private var fadeAt = 0L
         /** Drawing thread: notify SystemUI of the new WallpaperColors once the crossfade ends. */
         private var pendingColorsNotify = false
+        /** Drawing thread: true for Space switches so Monet RRO commits wait until post-switch interaction settles. */
+        private var pendingColorsSpaceDelay = false
         private val colorsNotifyFallback = Runnable { flushColorsNotify() }
         private fun flushColorsNotify() {
             if (!pendingColorsNotify) return
             pendingColorsNotify = false
+            pendingColorsSpaceDelay = false
             handler.removeCallbacks(colorsNotifyFallback)
             notifyColorsChanged()
         }
@@ -388,6 +447,38 @@ class LiveWallpaperService : WallpaperService() {
                 if (fadeFrom == null || fadeAt != 0L) return@post
                 fadeAt = at
                 nextFadeFrame()
+            }
+        }
+
+        /**
+         * Any thread: switches straight to a pre-uploaded GPU bitmap [hwBitmap] (Space switch warm cache)
+         * and starts crossfading from the current picture on clock [at], skipping disk PNG decode and GPU upload.
+         */
+        fun beginDirectFade(hwBitmap: Bitmap, lockHw: Bitmap?, newColors: WallpaperColors?, at: Long) {
+            handler.post {
+                if (hwBitmap.isRecycled) return@post
+                val old = bitmap
+                bitmap = hwBitmap
+                lockBitmap = lockHw
+                if (newColors != null) colors = newColors
+                if (!isPreview && old != null && old !== hwBitmap && visible) {
+                    fadeFrom = old
+                    fadeAt = at
+                    pendingColorsNotify = true
+                    pendingColorsSpaceDelay = LiveWallpaper.crossfadeStandardCurve
+                    handler.removeCallbacks(colorsNotifyFallback)
+                    val extra = if (pendingColorsSpaceDelay) LiveWallpaper.SPACE_COLORS_SETTLE_MS else 250L
+                    handler.postDelayed(colorsNotifyFallback, LiveWallpaper.crossfadeDurationMs + extra)
+                    draw()
+                } else {
+                    fadeFrom = null
+                    fadeAt = 0L
+                    pendingColorsNotify = false
+                    pendingColorsSpaceDelay = false
+                    handler.removeCallbacks(colorsNotifyFallback)
+                    notifyColorsChanged()
+                    draw()
+                }
             }
         }
         /** Drawing thread: one [fadeFrame] on the next vsync (never two). */
@@ -412,7 +503,9 @@ class LiveWallpaperService : WallpaperService() {
         private var effectLast = 0L
         private var effectGap = 0L
         private var effectSlowest = 0L
-        private val effectFrame = android.view.Choreographer.FrameCallback { stepEffect() }
+        /** The frame being drawn, on the clock Home's card is drawn on. */
+        private var effectFrameAt = 0L
+        private val effectFrame = android.view.Choreographer.FrameCallback { effectFrameAt = it / 1_000_000L; stepEffect(); effectFrameAt = 0L }
 
         /** Any thread: runs the effect's frame loop until it ends or the wallpaper hides; its colours join once built. */
         fun animateEffect() {

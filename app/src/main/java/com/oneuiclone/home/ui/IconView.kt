@@ -49,7 +49,13 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
         set(v) { field = v; invalidate() }
     /** Used while the icon is "lifted" for drag / folder animations. */
     var iconVisible = true
-        set(v) { field = v; invalidate() }
+        set(v) { field = v; if (v) hiddenShadowAlpha = 0f; invalidate() }
+    /**
+     * Soft outer shadow alpha while [iconVisible] is false: keeps the icon plate hidden for Quickstep's
+     * floating landing surface while its outer shadow blooms into place underneath as the icon lands.
+     */
+    var hiddenShadowAlpha = 0f
+        set(v) { if (field != v) { field = v; invalidate() } }
     var labelAlpha = 1f
         set(v) { if (field != v) { field = v; invalidate() } }
     /** The icon's own fade (its label keeps [labelAlpha]), for apps that come into a folder without flying there. */
@@ -83,7 +89,10 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
             invalidate()
         }
 
-    protected open val iconSize get() = dp.iconSizePx
+    /** A size of its own instead of the grid's (0.360: dock icons sized for the dock's own count, DeviceProfile.dockIconSizePx). */
+    var sizeOverride = 0
+        set(v) { if (field != v) { field = v; requestLayout(); invalidate() } }
+    protected open val iconSize get() = if (sizeOverride > 0) sizeOverride else dp.iconSizePx
     protected open val iconHeight get() = iconSize
     /** Last touch-down point inside this view (for multi-target items like large folders). */
     var lastTouchX = 0f; var lastTouchY = 0f
@@ -156,7 +165,11 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
     }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
-        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) { lastTouchX = event.x; lastTouchY = event.y }
+        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            val target = (parent as? CellLayout)?.downTarget
+            if (target != null && target !== this) return false
+            lastTouchX = event.x; lastTouchY = event.y
+        }
         return super.dispatchTouchEvent(event)
     }
 
@@ -182,6 +195,8 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
             if (faded) canvas.saveLayerAlpha(null, (255 * iconAlpha).toInt())
             drawIcon(canvas, left, top); drawBadge(canvas, left, top)
             if (faded) canvas.restore()
+        } else if (!iconVisible && hiddenShadowAlpha > 0f && iconAlpha > 0f) {
+            outerShadow()?.draw(canvas, left.toFloat(), top.toFloat(), (255 * hiddenShadowAlpha * iconAlpha).toInt())
         }
         val la = if (showLabel) labelAlpha else peekLabel * labelAlpha
         if (la > 0f) {
@@ -323,6 +338,7 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
             canvas.restore()
         }
         plateGlass?.let { drawPlateGlass(canvas, it, left, top) }
+        outerShadow()?.draw(canvas, left.toFloat(), top.toFloat(), iconPaint.alpha)
         shaped.draw(canvas, b, dst, iconPaint)
     }
 
@@ -346,6 +362,22 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
     private val plateAim = android.graphics.Matrix()
     private var platePath: android.graphics.Path? = null
     private var platePathSize = -1
+    private var platePathShape = ""
+    /** Per-view Neumorphism shadow override (used by StylePreview gallery/Home previews). */
+    var hasNeumorphOverride = false
+    var neumorphOverride: com.oneuiclone.home.icons.Neumorph.Style? = null
+        set(v) { field = v; hasNeumorphOverride = true; invalidate() }
+    private var shadow: com.oneuiclone.home.icons.Neumorph.OuterShadow? = null
+
+    /** The shadow extends beyond displayedIcon() and must travel separately from its shaped bitmap. */
+    internal fun outerShadow(): com.oneuiclone.home.icons.Neumorph.OuterShadow? {
+        val style = (if (hasNeumorphOverride) neumorphOverride else defaultNeumorph) ?: return null
+        if (this is FolderIconView || icon == null || iconSize <= 0) return null
+        val shape = shapeId
+        shadow?.let { if (it.style == style && it.size == iconSize && it.shape == shape) return it }
+        return com.oneuiclone.home.icons.Neumorph.OuterShadow(style, shape, iconSize).also { shadow = it }
+    }
+
     // the folder plate shown while an app hovers (the folders' shape)
     private var hoverPath: android.graphics.Path? = null
     private var hoverPathSize = -1
@@ -356,9 +388,11 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
      */
     var containerShape = false
         set(v) { field = v; shaped.container = v; platePathSize = -1; invalidate() }
+    /** True for icons inside the Apps drawer so their pre-draw glass check short-circuits while Home is showing. */
+    var inAppsDrawer = false
     private val shapeId get() = if (containerShape) com.oneuiclone.home.icons.IconShape.container else com.oneuiclone.home.icons.IconShape.current
     private val plateMoved = android.view.ViewTreeObserver.OnPreDrawListener {
-        if (GlassMoves.moved(this, plateToWindow, plateDrawnAt)) invalidate()
+        if ((!inAppsDrawer || GlassMoves.appsVisible) && GlassMoves.moved(this, plateToWindow, plateDrawnAt)) invalidate()
         true
     }
 
@@ -393,8 +427,11 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
             v = p
         }
         plateAim.setTranslate(x, y)
-        if (plateGlassPaint.aim(g, plateAim)) {
-            if (platePathSize != iconSize) { platePath = com.oneuiclone.home.icons.IconShape.path(iconSize.toFloat(), shapeId); platePathSize = iconSize }
+        if (plateGlassPaint.aim(g, plateAim, hw = false)) {
+            if (platePathSize != iconSize || platePathShape != shapeId) {
+            platePath = com.oneuiclone.home.icons.IconShape.path(iconSize.toFloat(), shapeId)
+            platePathSize = iconSize; platePathShape = shapeId
+        }
             plateGlassPaint.paint.alpha = 255
             c.drawPath(platePath!!, plateGlassPaint.paint)
         }
@@ -405,8 +442,11 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
     private fun drawPlateGlass(canvas: Canvas, g: WidgetGlass, left: Int, top: Int) {
         plateDrawnAt.reset(); transformMatrixToGlobal(plateDrawnAt)
         plateAim.set(plateDrawnAt); plateAim.preTranslate(left.toFloat(), top.toFloat())
-        if (!plateGlassPaint.aim(g, plateAim)) return
-        if (platePathSize != iconSize) { platePath = com.oneuiclone.home.icons.IconShape.path(iconSize.toFloat(), shapeId); platePathSize = iconSize }
+        if (!plateGlassPaint.aim(g, plateAim, canvas.isHardwareAccelerated)) return
+        if (platePathSize != iconSize || platePathShape != shapeId) {
+            platePath = com.oneuiclone.home.icons.IconShape.path(iconSize.toFloat(), shapeId)
+            platePathSize = iconSize; platePathShape = shapeId
+        }
         plateGlassPaint.paint.alpha = iconPaint.alpha
         canvas.save()
         canvas.translate(left.toFloat(), top.toFloat())
@@ -415,6 +455,8 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
     }
 
     companion object {
+        /** Active Neumorphism outer shadow style synced by Prefs; null for all other icon themes. */
+        @Volatile var defaultNeumorph: com.oneuiclone.home.icons.Neumorph.Style? = null
         private const val BADGE_ORANGE_BG = 0xFFF54D13.toInt()
         /** Matched / Quiet badges: the mockup's cream (#FFF7F0). */
         private const val BADGE_CREAM = 0xFFFFF7F0.toInt()

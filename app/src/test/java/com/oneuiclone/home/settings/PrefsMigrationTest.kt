@@ -9,16 +9,32 @@ import org.junit.Test
 class PrefsMigrationTest {
 
     @Test
-    fun freshInstallSetsNewMotionDefaultsAndVersion() {
+    fun freshInstallEnablesSwipeUpSearchAndFloatingSheet() {
         val sp = FakeSharedPreferences()
 
         Prefs.migrate(sp)
 
-        assertEquals(Prefs.OPEN_GLASS_UNFOLD, sp.getString("open_animation", null))
+        val prefs = Prefs.readOnly(sp, emptyMap(), emptySet())
+        assertTrue(prefs.swipeUpSearch)
+        assertFalse(prefs.swipeDownSearch)
+        assertTrue(prefs.floatingSheetOpen)
         assertFalse(sp.getBoolean("splash_logo", true))
         assertTrue(sp.getBoolean("open_app_haptics", false))
         assertTrue(sp.getBoolean("unlock_settle", false))
         assertEquals(Prefs.MOTION_DEFAULTS_VERSION, sp.getInt(Prefs.KEY_PREFS_VERSION, 0))
+    }
+
+    @Test
+    fun existingInstallWithoutSwipePreferenceKeepsAppsScreenAndGlassUnfold() {
+        val sp = FakeSharedPreferences()
+        sp.edit().putInt(Prefs.KEY_PREFS_VERSION, Prefs.MOTION_DEFAULTS_VERSION)
+            .putString("open_animation", Prefs.OPEN_GLASS_UNFOLD).apply()
+
+        Prefs.migrate(sp)
+
+        val prefs = Prefs.readOnly(sp, emptyMap(), emptySet())
+        assertFalse(prefs.swipeUpSearch)
+        assertTrue(prefs.glassUnfoldOpen)
     }
 
     @Test
@@ -69,8 +85,9 @@ class PrefsMigrationTest {
         val sp = FakeSharedPreferences()
         Prefs.migrate(sp)
 
-        // User changes all four settings after migration
+        // User changes the defaults after migration
         sp.edit()
+            .putBoolean("swipe_up_search", false)
             .putString("open_animation", Prefs.OPEN_ZOOM_IN)
             .putBoolean("splash_logo", true)
             .putBoolean("open_app_haptics", false)
@@ -80,6 +97,7 @@ class PrefsMigrationTest {
         // Running migrate again (next app start / future version) must not overwrite user choices
         Prefs.migrate(sp)
 
+        assertFalse(sp.getBoolean("swipe_up_search", true))
         assertEquals(Prefs.OPEN_ZOOM_IN, sp.getString("open_animation", null))
         assertTrue(sp.getBoolean("splash_logo", false))
         assertFalse(sp.getBoolean("open_app_haptics", true))

@@ -15,12 +15,12 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * The 2×1 Bubble & Split widget on Home: one frosted pill a little taller than an icon ([HEIGHT]) and as wide as two
- * (its ends line up with the icons around it), centred in its row or on the icons' centre line ([centred]), Bubble on the left half and Split on the
+ * The 2×1 Multi Bubble & Split widget on Home: one frosted pill a little taller than an icon ([HEIGHT]) and as wide as two
+ * (its ends line up with the icons around it), centred in its row or on the icons' centre line ([centred]), Multi Bubble on the left half and Split on the
  * right; each half opens its own panel ([onTap]), which Home shrinks and fades behind. No name: the glyphs say it.
  */
 @SuppressLint("ViewConstructor")
-class QuickOpenPairView(context: Context, dp: DeviceProfile, private val frost: Int) : IconView(context, dp) {
+class QuickOpenPairView(context: Context, dp: DeviceProfile, private val frost: Int, private val ink: Int, private val rim: Int) : IconView(context, dp) {
 
     var onTap: ((QuickOpenWidget.Kind) -> Unit)? = null
     /** Touch down (true) and up (false), for Home's press ripple. */
@@ -61,8 +61,8 @@ class QuickOpenPairView(context: Context, dp: DeviceProfile, private val frost: 
         if (width == 0) return
         val size = dp.iconSizePx
         // the container is two cells less its padding: each end sits where a cell's icon would
-        val pad = (dp.cellWidth * 2 - width) / 2f
-        val inset = ((dp.cellWidth - size) / 2f - pad).coerceAtLeast(0f)
+        val pad = (dp.wholeCellWidth * 2 - width) / 2f
+        val inset = ((dp.wholeCellWidth - size) / 2f - pad).coerceAtLeast(0f)
         // a little taller than the icons
         val h = size * HEIGHT
         val top = if (centred) (height - h) / 2f else iconTop() + (size - h) / 2f
@@ -70,7 +70,7 @@ class QuickOpenPairView(context: Context, dp: DeviceProfile, private val frost: 
         pillPath.reset()
         pillPath.addRoundRect(pill, pill.height() / 2f, pill.height() / 2f, Path.Direction.CW)
         val tw = pill.width().roundToInt(); val th = pill.height().roundToInt()
-        if (tile?.width != tw || tile?.height != th) tile = QuickOpenWidget.pairTile(tw, th, frost)
+        if (tile?.width != tw || tile?.height != th) tile = QuickOpenWidget.pairTile(tw, th, frost, ink, rim)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -78,7 +78,7 @@ class QuickOpenPairView(context: Context, dp: DeviceProfile, private val frost: 
         val t = tile ?: return
         // the glass in the pill's shape, then the pill itself (its see-through tint and glyphs)
         drawnAt.reset(); transformMatrixToGlobal(drawnAt)
-        if (glassPaint.aim(glass, drawnAt)) canvas.drawPath(pillPath, glassPaint.paint)
+        if (glassPaint.aim(glass, drawnAt, canvas.isHardwareAccelerated)) canvas.drawPath(pillPath, glassPaint.paint)
         canvas.drawBitmap(t, null, pill, null)
     }
 
@@ -90,7 +90,7 @@ class QuickOpenPairView(context: Context, dp: DeviceProfile, private val frost: 
                 onPress?.invoke(ev, false)
                 if (abs(ev.x - downX) < slop && abs(ev.y - downY) < slop) {
                     playSoundEffect(android.view.SoundEffectConstants.CLICK)
-                    onTap?.invoke(if (ev.x < pill.centerX()) QuickOpenWidget.Kind.BUBBLE else QuickOpenWidget.Kind.SPLIT)
+                    onTap?.invoke(if (downX < pill.centerX()) QuickOpenWidget.Kind.MULTI else QuickOpenWidget.Kind.SPLIT)
                 }
             }
             MotionEvent.ACTION_CANCEL -> onPress?.invoke(ev, false)

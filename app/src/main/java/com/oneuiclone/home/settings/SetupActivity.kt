@@ -1,18 +1,12 @@
 package com.oneuiclone.home.settings
 
+import com.oneuiclone.home.ui.CONTACTS_SUMMARY
 import android.app.role.RoleManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.ColorFilter
-import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -29,7 +23,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.graphics.PathParser
 import androidx.core.view.doOnLayout
 import com.oneuiclone.home.AppBubbles
 import com.oneuiclone.home.BadgeService
@@ -79,7 +72,7 @@ class SetupActivity : OneUiPage() {
          * The Contacts permission: the system dialog until it's been turned down for good, then the app's settings
          * page (setup, and Settings › Search and Permissions & setup). The result comes back as [REQUEST_CONTACTS].
          */
-        fun askContacts(activity: android.app.Activity) {
+        fun askContacts(activity: android.app.Activity) = activity.beforeContactsAccess {
             val permission = android.Manifest.permission.READ_CONTACTS
             val sp = Prefs(activity).sp
             if (!sp.getBoolean("asked_contacts", false) || activity.shouldShowRequestPermissionRationale(permission)) {
@@ -110,23 +103,26 @@ class SetupActivity : OneUiPage() {
             Step("Make $appName your Home app", "So Home and the home gesture bring you here.", GLYPH_HOME, 0xFF7C4DFF.toInt(),
                 ::isHome, "Set") { askHome() },
             Step("Set your wallpaper again", "Blur and zoom need $appName to set your wallpaper. Choose your photo once more.",
-                GLYPH_WALLPAPER, 0xFFE8507D.toInt(), { WallpaperLayer.hasOwnCopy(this) }, "Choose") { pickPhoto() },
-            Step("Notifications and bubbles", "Open apps in floating bubbles from their touch and hold menu.",
-                GLYPH_BUBBLE, 0xFFF5923E.toInt(), { AppBubbles.ready(this) }, "Allow") {
-                prefs.appBubbles = true
-                AppBubbles.setUp(this)
+                Glyphs.IMAGE, 0xFFE8507D.toInt(), { WallpaperLayer.hasOwnCopy(this) }, "Choose") { pickPhoto() },
+            Step("Notifications and bubbles", if (BUBBLE_OPT_IN) "$BUBBLE_DESCRIPTION." else "Open apps in floating bubbles from their touch and hold menu.",
+                Glyphs.BUBBLE, 0xFFF5923E.toInt(), { AppBubbles.ready(this) }, "Allow") {
+                AppBubbles.setUp(this, enableMenu = true, onReady = { build() })
             },
-            Step("Notification access", "Shows notification badges on app icons.", GLYPH_BADGE, 0xFFEF5350.toInt(),
+            Step("Notification access", "Shows notification badges on app icons.", Glyphs.BADGE, 0xFFEF5350.toInt(),
                 { BadgeService.isEnabled(this) }, "Allow") {
-                prefs.badges = true
-                open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
-                    ComponentName(this, BadgeService::class.java).flattenToString()), Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                beforeNotificationAccess {
+                    prefs.badges = true
+                    open(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS).putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                        ComponentName(this, BadgeService::class.java).flattenToString()), Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
             },
             Step("Usage access", "Search puts the apps you open most first, and split screen closes cleanly.", GLYPH_USAGE,
                 0xFF34B36B.toInt(), { AppUsage(this).systemAllowed }, "Allow") {
-                open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:$packageName")), Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                beforeUsageAccess {
+                    open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:$packageName")), Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                }
             },
-            Step("Contacts", "Find people from search.", GLYPH_CONTACTS, 0xFF3E91FF.toInt(),
+            Step("Contacts", "$CONTACTS_SUMMARY.", GLYPH_CONTACTS, 0xFF3E91FF.toInt(),
                 { contactsAllowed(this) }, "Allow") { askContacts() },
         )
     }
@@ -158,7 +154,7 @@ class SetupActivity : OneUiPage() {
             setPadding(dp(12f), dp(20f), dp(12f), 0)
         })
         list.addView(TextView(this).apply {
-            text = "Allow these so every feature works. You can change them later in Settings."
+            text = "${getString(R.string.edition_name)} edition · ${APP_DISCOVERY_NOTICE}Permissions are optional. You can change them later in Settings."
             setTextColor(sub)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             typeface = Fonts.ui(this@SetupActivity, 400)
@@ -168,6 +164,7 @@ class SetupActivity : OneUiPage() {
         })
 
         card {
+            linkRow("Privacy policy", "How Launchii uses your data") { showPrivacyPolicy() }
             header("Get started")
             steps.take(2).forEach { stepRow(it) }
         }
@@ -238,11 +235,11 @@ class SetupActivity : OneUiPage() {
         val done = step.done()
         val icon = View(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(step.color) }
-            foreground = Glyph(step.glyph, Color.WHITE, dp(22f))
+            foreground = GlyphDrawable(step.glyph, Color.WHITE, dp(22f))
         }
         val trailing: View = if (done) View(this).apply {
             background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xFF34B36B.toInt()) }
-            foreground = Glyph(GLYPH_CHECK, Color.WHITE, dp(18f))
+            foreground = GlyphDrawable(Glyphs.CHECK, Color.WHITE, dp(18f))
             layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f)).apply { marginStart = dp(12f); marginEnd = dp(8f) }
         } else TextView(this).apply {
             text = step.action
@@ -320,29 +317,8 @@ class SetupActivity : OneUiPage() {
         build()
     }
 
-    /** A 24-unit Material-style path, filled and centred at [sizePx] in its view. */
-    private class Glyph(pathData: String, color: Int, private val sizePx: Int) : Drawable() {
-        private val src: Path = PathParser.createPathFromPathData(pathData)
-        private val path = Path()
-        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
-        override fun onBoundsChange(bounds: android.graphics.Rect) {
-            val s = sizePx / 24f
-            path.set(src)
-            path.transform(Matrix().apply { setScale(s, s); postTranslate(bounds.exactCenterX() - sizePx / 2f, bounds.exactCenterY() - sizePx / 2f) })
-        }
-        override fun draw(canvas: Canvas) = canvas.drawPath(path, p)
-        override fun setAlpha(alpha: Int) { p.alpha = alpha }
-        override fun setColorFilter(cf: ColorFilter?) { p.colorFilter = cf }
-        @Deprecated("Deprecated in Java")
-        override fun getOpacity() = PixelFormat.TRANSLUCENT
-    }
 }
 
 internal const val GLYPH_HOME = "M10,20v-6h4v6h5v-8h3L12,3 2,12h3v8z"
-internal const val GLYPH_WALLPAPER = "M21,19V5c0,-1.1 -0.9,-2 -2,-2H5c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h14c1.1,0 2,-0.9 2,-2zM8.5,13.5l2.5,3.01L14.5,12l4.5,6H5l3.5,-4.5z"
-internal const val GLYPH_BUBBLE = "M20,2H4c-1.1,0 -2,0.9 -2,2v18l4,-4h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2z"
-/** An app tile with a badge dot nestled in its corner. */
-internal const val GLYPH_BADGE = "M18.5,1.5a4,4 0,1 1,0 8a4,4 0,1 1,0 -8zM13,5H6c-1.1,0 -2,0.9 -2,2v11c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2v-7A6,6 0,0 1,13 5z"
 internal const val GLYPH_USAGE = "M5,9.2h3V19H5zM10.6,5h2.8v14h-2.8zM16.2,13H19v6h-2.8z"
 internal const val GLYPH_CONTACTS = "M12,12c2.21,0 4,-1.79 4,-4s-1.79,-4 -4,-4 -4,1.79 -4,4 1.79,4 4,4zM12,14c-2.67,0 -8,1.34 -8,4v2h16v-2c0,-2.66 -5.33,-4 -8,-4z"
-internal const val GLYPH_CHECK = "M9,16.17L4.83,12l-1.42,1.41L9,19 21,7l-1.41,-1.41z"

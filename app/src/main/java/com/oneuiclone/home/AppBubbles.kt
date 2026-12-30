@@ -23,6 +23,9 @@ import android.provider.Settings
 import com.oneuiclone.home.debug.AnimLog
 import com.oneuiclone.home.model.AppInfo
 import com.oneuiclone.home.model.QuickOpenRecents
+import com.oneuiclone.home.settings.BUBBLE_OPT_IN
+import com.oneuiclone.home.settings.Prefs
+import com.oneuiclone.home.settings.beforeBubbleAccess
 
 /**
  * The quick options' "Bubble": opens an app in a floating bubble, as the Pixel Launcher's does. Pixel's goes
@@ -44,10 +47,12 @@ object AppBubbles {
     /** Work-profile apps can't be started from our shortcuts (they're published in our profile). */
     fun supports(app: AppInfo) = app.user == Process.myUserHandle()
 
+    private fun optedIn(context: Context) = !BUBBLE_OPT_IN || Prefs.bubblesEnabled(context)
+
     /** Notifications allowed, bubbles on, and every Launchii conversation may bubble ("All conversations"). */
     fun ready(context: Context): Boolean {
         val nm = context.getSystemService(NotificationManager::class.java)
-        return nm.areNotificationsEnabled() && nm.areBubblesEnabled() &&
+        return optedIn(context) && nm.areNotificationsEnabled() && nm.areBubblesEnabled() &&
             nm.bubblePreference == NotificationManager.BUBBLE_PREFERENCE_ALL
     }
 
@@ -58,15 +63,31 @@ object AppBubbles {
             !nm.areNotificationsEnabled() -> "Allow notifications for ${context.getString(R.string.app_name)} to use bubbles"
             !nm.areBubblesEnabled() || nm.bubblePreference != NotificationManager.BUBBLE_PREFERENCE_ALL ->
                 "Set bubbles for ${context.getString(R.string.app_name)} to All conversations can bubble"
+            !optedIn(context) -> "Turn on App bubbles in Launchii"
             else -> null
         }
+    }
+
+    /** Only dismiss notifications created by this feature. Leave unrelated notifications alone. */
+    fun disable(context: Context) {
+        Prefs(context).appBubbles = false
+        if (!BUBBLE_OPT_IN) return
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.activeNotifications.filter { it.id == ID && it.tag?.startsWith("bubble:") == true }
+            .forEach { nm.cancel(it.tag, it.id) }
     }
 
     /**
      * One step of setup: the notification permission (asked once, then the app's notification settings), then
      * the app's bubble settings. [onPermissionResult] carries on after the permission dialog.
      */
-    fun setUp(activity: Activity) {
+    fun setUp(activity: Activity, enableMenu: Boolean = false, onCancel: () -> Unit = {}, onReady: () -> Unit = {}) =
+        activity.beforeBubbleAccess(onCancel) {
+            if (enableMenu || BUBBLE_OPT_IN) Prefs(activity).appBubbles = true
+            if (ready(activity)) onReady() else requestSystemAccess(activity)
+        }
+
+    private fun requestSystemAccess(activity: Activity) {
         val nm = activity.getSystemService(NotificationManager::class.java)
         val sp = activity.getSharedPreferences("home_settings", Context.MODE_PRIVATE)
         val permission = android.Manifest.permission.POST_NOTIFICATIONS
@@ -82,7 +103,8 @@ object AppBubbles {
     }
 
     fun onPermissionResult(activity: Activity, granted: Boolean) {
-        if (granted && !ready(activity)) open(activity, Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS))
+        if (!granted && BUBBLE_OPT_IN) disable(activity)
+        if (granted && optedIn(activity) && !ready(activity)) open(activity, Intent(Settings.ACTION_APP_NOTIFICATION_BUBBLE_SETTINGS))
     }
 
     private fun open(activity: Activity, intent: Intent) {
@@ -101,11 +123,39 @@ object AppBubbles {
      * 0.5.32, seen on the phone). Such an app's bubble is opened instead; other apps start in a task of their own.
      */
     fun inSingleTaskBubble(context: Context, app: AppInfo): Boolean {
-        val mode = app.activityInfo.activityInfo.launchMode
+        if (!optedIn(context)) return false
+        val mode = (homeBehind(context, app) ?: app.activityInfo.activityInfo).launchMode
         if (mode != android.content.pm.ActivityInfo.LAUNCH_SINGLE_TASK && mode != android.content.pm.ActivityInfo.LAUNCH_SINGLE_INSTANCE) return false
         val key = key(app)
         return context.getSystemService(NotificationManager::class.java).activeNotifications
             .any { it.tag == key && it.id == ID && it.notification.flags and Notification.FLAG_BUBBLE != 0 }
+    }
+
+    /**
+     * Apps whose launcher activity only starts their real home screen, a singleTask activity, and finishes. In a bubble
+     * that home screen joins the app's full-screen task (WhatsApp is nearly always running), the launcher activity
+     * finishes, and the bubble is left empty: it shows whatever is behind it (user recording 8520.mp4, WhatsApp). Their
+     * bubble starts the home screen itself (the exported alias), which brings that task into the bubble.
+     */
+    private val trampolines = mapOf(
+        "com.whatsapp" to "com.whatsapp.HomeActivity",          // Main → home.ui.HomeActivity (singleTask)
+        "com.whatsapp.w4b" to "com.whatsapp.HomeActivity")      // WhatsApp Business, same classes
+
+    /** The home screen behind [app]'s known trampoline, if it's installed, exported and enabled. */
+    private fun homeBehind(context: Context, app: AppInfo): android.content.pm.ActivityInfo? {
+        val pkg = app.key.component.packageName
+        val home = android.content.ComponentName(pkg, trampolines[pkg] ?: return null)
+        val info = try { context.packageManager.getActivityInfo(home, 0) } catch (_: PackageManager.NameNotFoundException) { return null }
+        return info.takeIf { it.exported && it.isEnabled }
+    }
+
+    /** What [app]'s bubble starts: its launcher activity, or the home screen behind a known trampoline. */
+    private fun bubbleIntent(context: Context, app: AppInfo): Intent {
+        if (homeBehind(context, app) == null)
+            return Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(app.key.component)
+        // no category: the alias has no intent filter, and explicit intents must match the target's filters (Android 14+)
+        return Intent(Intent.ACTION_MAIN).setComponent(android.content.ComponentName(app.key.component.packageName,
+            trampolines.getValue(app.key.component.packageName)))
     }
 
     /**
@@ -115,19 +165,25 @@ object AppBubbles {
      * already up opens it.
      */
     fun show(context: Context, app: AppInfo, expand: Boolean = true, onShown: (() -> Unit)? = null, fallback: () -> Unit) {
+        // Widget batches are staggered. Recheck the switch before each queued post.
+        if (BUBBLE_OPT_IN && !optedIn(context)) return
+        if (BUBBLE_OPT_IN && (!ready(context) || !supports(app))) { fallback(); return }
         val nm = context.getSystemService(NotificationManager::class.java)
         val key = key(app)
         val label = app.label
         try {
             val icon = adaptiveIcon(context, app)
-            val launch = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setComponent(app.key.component)
-            val person = Person.Builder().setName(label).setIcon(icon).setKey(key).build()
+            val launch = bubbleIntent(context, app)
+            val person = Person.Builder().setName(if (BUBBLE_OPT_IN) "Launchii · $label" else label)
+                .setIcon(icon).setKey(key).setBot(BUBBLE_OPT_IN).build()
             context.getSystemService(ShortcutManager::class.java).pushDynamicShortcut(
                 ShortcutInfo.Builder(context, key)
                     .setShortLabel(label)
                     .setIcon(icon)
                     .setIntent(launch)
-                    .setPerson(person)
+                    // Play publishes an app shortcut with no contact attached. The notification
+                    // separately identifies Launchii as its automated sender.
+                    .apply { if (!BUBBLE_OPT_IN) setPerson(person) }
                     .setLongLived(true)
                     .build())
             if (nm.getNotificationChannel(CHANNEL) == null) {
@@ -148,14 +204,15 @@ object AppBubbles {
                 .setAutoExpandBubble(expand)
                 .setSuppressNotification(true)
                 .build()
-            val me = Person.Builder().setName("You").build()
+            val me = Person.Builder().setName(if (BUBBLE_OPT_IN) "Launchii" else "You").build()
+            val action = if (BUBBLE_OPT_IN) "Open $label in a floating window" else "Open in a bubble"
             nm.notify(key, ID, Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_launcher_mono)
                 .setContentTitle(label)
-                .setContentText("Open in a bubble")
+                .setContentText(action)
                 .setContentIntent(pi)
                 .setShortcutId(key)
-                .setStyle(Notification.MessagingStyle(me).addMessage("Open in a bubble", System.currentTimeMillis(), person))
+                .setStyle(Notification.MessagingStyle(me).addMessage(action, System.currentTimeMillis(), person))
                 .setBubbleMetadata(metadata)
                 .setOnlyAlertOnce(true)
                 .build())
@@ -170,6 +227,7 @@ object AppBubbles {
         var tries = 0
         lateinit var check: Runnable
         check = Runnable {
+            if (!optedIn(context)) return@Runnable
             val sbn = nm.activeNotifications.firstOrNull { it.tag == key && it.id == ID }
             when {
                 sbn != null && sbn.notification.flags and Notification.FLAG_BUBBLE != 0 -> {

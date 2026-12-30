@@ -10,7 +10,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 
 /**
- * Icons › Icon colour (Themed, Frosted and Clear Colour): its own page, so the picker isn't a long scroll under the other rows.
+ * Icons › Icon colour (Themed, Pixel Match, Frosted and Clear Colour): its own page, so the picker isn't a long scroll under the other rows.
  * The dock strip stays fixed at the top; under it, Colour palette (your phone's palette colour, the default), twelve
  * ready-made colours, and a saturation / brightness square over a hue bar for any other.
  *
@@ -30,6 +30,13 @@ class IconColourActivity : OneUiPage() {
         /** Icon colour's summary for the saved colour [v] (0 = the palette's). */
         fun name(v: Int) = if (v == 0) "Colour palette" else "Custom colour"
     }
+
+    private val quiet get() = prefs.isQuiet || prefs.activePackFallbackStyle == IconThemeActivity.QUIET
+    /** Any colour can be mixed from the black and white strips; not Pixel Match's, whose plate and symbol are both shades worked out from it. */
+    private val mixes get() = !quiet && !prefs.isPixelMatch && prefs.activePackFallbackStyle != IconThemeActivity.PIXEL_MATCH
+    private var savedColour: Int
+        get() = if (quiet) prefs.quietColor else prefs.themeColor
+        set(value) { if (quiet) prefs.quietColor = value else prefs.themeColor = value }
 
     private lateinit var preview: StylePreview
     private lateinit var dockStrip: PreviewCard
@@ -61,10 +68,12 @@ class IconColourActivity : OneUiPage() {
 
     private fun refreshDock() {
         val at = mixedAt
-        preview.render(stripLook().copy(themeColor = liveColour ?: prefs.themeColor), stripWidth() / 3, stripWidth()) { _, dock ->
+        val color = liveColour ?: savedColour
+        val look = if (quiet) stripLook().copy(quiet = prefs.quietStyle.copy(color = color)) else stripLook().copy(themeColor = color)
+        preview.render(look, stripWidth() / 3, stripWidth()) { _, dock ->
             // a colour mixed in since this was asked for is newer: keep it
             if (at == mixedAt) dockStrip.bitmap = dock
-            prepareMix()
+            if (mixes) prepareMix()
         }
     }
 
@@ -111,11 +120,11 @@ class IconColourActivity : OneUiPage() {
             mixedAt++
             dockStrip.bitmap = if (c == 0) paletteStrip else m.mix(c)
             liveColour = if (done) null else c
-            if (done) prefs.themeColor = c
+            if (done) savedColour = c
             return
         }
         if (done) {
-            liveColour = null; prefs.themeColor = c; refreshDock(); return
+            liveColour = null; savedColour = c; refreshDock(); return
         }
         liveColour = c
         if (colourQueued) return
@@ -131,12 +140,12 @@ class IconColourActivity : OneUiPage() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20f), dp(14f), dp(20f), dp(18f))
         }
-        val hsv = FloatArray(3).also { Color.colorToHSV(if (prefs.themeColor != 0) prefs.themeColor else paletteColour, it) }
+        val hsv = FloatArray(3).also { Color.colorToHSV(if (savedColour != 0) savedColour else paletteColour, it) }
         val square = SvSquare(this, d)
         val hue = HueBar(this, d)
         val dots = ArrayList<SwatchDot>()
         lateinit var paletteChip: android.widget.TextView
-        var picked = prefs.themeColor
+        var picked = savedColour
         fun mark() {
             val on = picked == 0
             paletteChip.background = android.graphics.drawable.GradientDrawable().apply {
@@ -173,7 +182,27 @@ class IconColourActivity : OneUiPage() {
             setOnClickListener { if (picked != 0) use(0) }
         }
         panel.addView(paletteChip, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12f) })
-        for (row in PRESETS.toList().chunked(6)) {
+        if (quiet) {
+            paletteChip.visibility = View.GONE
+            val line = LinearLayout(this)
+            for ((v, name) in com.oneuiclone.home.icons.QuietStyle.presets) {
+                val dot = SwatchDot(this).apply { color = v }
+                dots.add(dot)
+                val option = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = android.view.Gravity.CENTER
+                    addView(dot, LinearLayout.LayoutParams(dp(44f), dp(44f)))
+                    addView(android.widget.TextView(this@IconColourActivity).apply {
+                        text = name; setTextColor(this@IconColourActivity.text)
+                        gravity = android.view.Gravity.CENTER
+                        setPadding(0, dp(6f), 0, dp(6f))
+                    })
+                    setOnClickListener { use(v) }
+                }
+                line.addView(option, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            panel.addView(line)
+        } else for (row in PRESETS.toList().chunked(6)) {
             val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (v in row) {
                 val dot = SwatchDot(this).apply {
@@ -201,7 +230,7 @@ class IconColourActivity : OneUiPage() {
 
         // fixed: the app bar and the dock
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12f), 0, dp(12f), 0) }
-        appBar("Icon colour")
+        appBar(if (quiet) "Quiet colour" else "Icon colour")
         card {
             dockStrip = PreviewCard(this@IconColourActivity, dp(20f).toFloat(), bg).apply { contentDescription = "Your dock in this colour" }
             current?.addView(FrameLayout(this@IconColourActivity).apply {

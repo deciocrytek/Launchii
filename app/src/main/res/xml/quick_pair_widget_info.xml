@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The 2×1 Bubble & Split widget (widgets/QuickOpenWidget.kt): Bubble on the left half, Split on the right -->
+<!-- The 2×1 Multi Bubble & Split widget (widgets/QuickOpenWidget.kt): Multi Bubble on the left half, Split on the right -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:minWidth="110dp"
     android:minHeight="40dp"

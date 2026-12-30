@@ -141,6 +141,35 @@ object WallpaperBlur {
             .putFloat(KEY_LEVEL, level).commit()
     }
 
+    /**
+     * [setPicture] from files written ahead ([WallpaperHistory.prepare], 0.362: a space's own wallpaper): [sharpPng] is
+     * the sharp picture, [homePng] what Home shows (blurred at [level], or the same file at 0). Copies files instead of
+     * blurring and compressing, so a space switch changes the wallpaper in a few milliseconds. Home only.
+     */
+    fun setPrepared(context: Context, sharpPng: File, homePng: File, level: Float, skipLiveReload: Boolean = false) = synchronized(lock) {
+        val wm = WallpaperManager.getInstance(context)
+        val prefs = context.getSharedPreferences(WallpaperLayer.PREFS, Context.MODE_PRIVATE)
+        if (level > 0f) sharpPng.copyTo(File(context.filesDir, SHARP_FILE), overwrite = true)
+        val own = File(context.filesDir, WallpaperLayer.OWN_FILE)
+        val tmp = File(context.filesDir, "${WallpaperLayer.OWN_FILE}.tmp")
+        homePng.copyTo(tmp, overwrite = true)
+        val live = LiveWallpaper.isActive(context)
+        val id = (if (live) wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
+            else homePng.inputStream().use { wm.setStream(it, null, true, WallpaperManager.FLAG_SYSTEM) }).takeIf { it > 0 }
+            ?: wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM)
+        if (!tmp.renameTo(own)) throw java.io.IOException("couldn't keep the wallpaper copy")
+        val stamp = prefs.getLong(WallpaperLayer.KEY_COPY_STAMP, 0L) + 1
+        if (skipLiveReload && live) WallpaperLayer.skipCopyStamp = stamp
+        val e = prefs.edit().putInt(WallpaperLayer.KEY_SYSTEM_ID, id).putLong(WallpaperLayer.KEY_COPY_STAMP, stamp)
+        if (level > 0f) e.putInt(KEY_BLURRED_ID, id).putLong(KEY_BLURRED_STAMP, stamp).putFloat(KEY_LEVEL, level)
+        else e.remove(KEY_BLURRED_ID).remove(KEY_BLURRED_STAMP).remove(KEY_LEVEL)
+        if (skipLiveReload && live) e.apply() else e.commit()
+        if (live && !skipLiveReload) LiveWallpaper.contentChanged()
+    }
+
+    /** Home's look of [sharp] at [level] (the blur [setPicture] bakes in). */
+    fun blurredForHome(sharp: Bitmap, level: Float): Bitmap = if (level <= 0f) sharp else blur(sharp, level)
+
     /** The current Home wallpaper at display size: the launcher's own copy (a wallpaper set elsewhere can't be read). */
     private fun readCurrent(context: Context, prefs: android.content.SharedPreferences, current: Int): Bitmap? {
         val own = File(context.filesDir, WallpaperLayer.OWN_FILE)

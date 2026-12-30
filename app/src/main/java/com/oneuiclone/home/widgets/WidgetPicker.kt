@@ -395,7 +395,7 @@ class WidgetPicker(
         val label = c.getChildAt(1) as TextView
         image.layoutParams = image.layoutParams.apply { width = w; height = h }
         label.layoutParams = label.layoutParams.apply { width = w }
-        label.text = "${e.label}\n$sx × $sy"
+        label.text = "${e.label}\n${sx / dp.unit} × ${sy / dp.unit}"           // in whole spaces, halves or not
         c.setOnClickListener { onPick(e.info) }
         preview(e, image)
     }

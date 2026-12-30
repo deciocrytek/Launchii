@@ -1,5 +1,7 @@
 <resources>
     <string name="app_name">Launchii</string>
+    <string name="launcher_label">@string/app_name</string>
+    <string name="apps_subtitle_suffix"></string>
     <!-- SettingsActivity's title in Recents -->
     <string name="settings_label">Home screen</string>
     <string name="search_hint">Search</string>
@@ -15,7 +17,11 @@
     <string name="multi_bubble_widget_description">Add apps one after another, then press Done to open them all in bubbles</string>
     <string name="split_widget">Split</string>
     <string name="split_widget_description">Type two apps to open them in split screen</string>
-    <string name="quick_pair_widget">Bubble &amp; Split</string>
-    <string name="quick_pair_widget_description">Bubble and Split in one: type an app to open it in a bubble, or two for split screen</string>
+    <string name="quick_pair_widget">Multi Bubble &amp; Split</string>
+    <string name="layouts_grid_widget">Spaces</string>
+    <string name="layouts_grid_widget_description">Switch between your spaces</string>
+    <string name="layout_switch_widget">Space switcher</string>
+    <string name="layout_switch_widget_description">The space in use; tap to pick another</string>
+    <string name="quick_pair_widget_description">Choose several apps to open in bubbles or two for split screen</string>
     <string name="live_wallpaper_description">Your Home wallpaper, zooming with Home when apps open and close</string>
 </resources>

@@ -24,9 +24,7 @@ import com.oneuiclone.home.R
 import com.oneuiclone.home.icons.IconFactory
 import com.oneuiclone.home.model.AppInfo
 import com.oneuiclone.home.model.AppKey
-import com.oneuiclone.home.settings.Prefs
 import kotlin.math.pow
-import kotlin.math.roundToInt
 
 /**
  * The Bubbles widget (1×1): opens up to [MAX] chosen apps in bubbles at once, the first one expanded and the rest
@@ -156,12 +154,12 @@ object BubblesWidget {
     }
 
     /** The widget before any app is chosen: a white icon (in [mask], other launchers' icon shape) with two bubbles on it. */
-    fun emptyTile(size: Int, mask: android.graphics.Path = IconFactory.maskPath(size.toFloat())): Bitmap {
+    fun emptyTile(size: Int, mask: android.graphics.Path = IconFactory.maskPath(size.toFloat()), palette: WidgetPalette? = null): Bitmap {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
         val s = size.toFloat()
-        c.drawPath(mask, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFEFEFE.toInt() })
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF8A5CF5.toInt() }
+        if (palette?.bare != true) c.drawPath(mask, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette?.plate ?: 0xFFFEFEFE.toInt() })
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = palette?.ink ?: 0xFF8A5CF5.toInt() }
         c.drawCircle(s * .43f, s * .44f, s * .2f, p)
         c.drawCircle(s * .67f, s * .67f, s * .1f, p)
         return out

@@ -64,6 +64,12 @@ open class PagedView(
     private var lastX = 0f
     private var downScroll = 0
     var isDragging = false; private set
+    /** True when ACTION_DOWN paused a genuinely mid-flight page snap without locking parent vertical gestures yet. */
+    private var caughtMidFlight = false
+    /** Minimum `|dx| / |dy|` ratio to claim a horizontal swipe (used for `dy <= 0`). */
+    var horizontalBias = 1.2f
+    /** Minimum `|dx| / |dy|` ratio when `dy > 0` (higher on horizontal Apps so downward dismiss wins easily). */
+    var downwardHorizontalBias = 1.2f
     /** Unclamped scroll while dragging (for overscroll). */
     private var rawScroll = 0f
     private var overscroll = 0f
@@ -121,7 +127,25 @@ open class PagedView(
         listener?.onPageChanged(currentPage)
     }
 
+    /** Continuous scrub to fractional page [position] (`0..pageCount - 1`), e.g. from PageIndicator. */
+    fun scrubTo(position: Float) {
+        if (childCount == 0 || width == 0) return
+        scroller.forceFinished(true)
+        applyOverscrollScale(0f)
+        val clamped = position.coerceIn(0f, (childCount - 1).toFloat())
+        scrollTo((clamped * step).roundToInt(), 0)
+        val nearest = clamped.roundToInt().coerceIn(0, childCount - 1)
+        if (nearest != currentPage) {
+            currentPage = nearest
+            listener?.onPageChanged(nearest)
+        }
+        dispatchProgress()
+    }
+
     // ---------------- touch ----------------
+
+    private fun shouldStartHorizontalDrag(dx: Float, dy: Float): Boolean =
+        shouldStartHorizontalDrag(dx, dy, touchSlop.toFloat(), horizontalBias, downwardHorizontalBias)
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         if (!enablePaging || childCount == 0) return false
@@ -130,14 +154,23 @@ open class PagedView(
                 downX = ev.x; downY = ev.y; lastX = ev.x; lastRawX = ev.rawX
                 downScroll = scrollX
                 rawScroll = scrollX.toFloat()
+                caughtMidFlight = false
                 obtainTracker().addMovement(ev)
                 addRawMovement(ev)
                 if (!scroller.isFinished) {
-                    // catch the page mid-flight (One UI pages are always grabbable)
-                    scroller.forceFinished(true)
-                    isDragging = true
-                    parent?.requestDisallowInterceptTouchEvent(true)
-                    return true
+                    val remaining = abs(scroller.finalX - scrollX)
+                    if (remaining <= touchSlop) {
+                        // Nearly settled quintic tail: finish silently so taps and swipe-down work immediately.
+                        scroller.abortAnimation()
+                        scrollTo(currentPage * step, 0)
+                        downScroll = scrollX
+                        rawScroll = scrollX.toFloat()
+                    } else {
+                        // Genuinely mid-flight: catch the page without blocking a downward dismiss gesture.
+                        scroller.forceFinished(true)
+                        caughtMidFlight = true
+                        return true
+                    }
                 }
                 // page edit: icons and widgets on the shrunken pages never open (the "+" page stays tappable)
                 val page = getChildAt(((ev.x + scrollX) / step.coerceAtLeast(1)).toInt().coerceIn(0, childCount - 1))
@@ -148,12 +181,15 @@ open class PagedView(
                 addRawMovement(ev)
                 val dx = ev.x - downX
                 val dy = ev.y - downY
-                if (abs(dx) > touchSlop && abs(dx) > abs(dy) * 1.2f) {
+                if (shouldStartHorizontalDrag(dx, dy)) {
                     startDrag(ev)
                     return true
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> recycleTracker()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                caughtMidFlight = false
+                recycleTracker()
+            }
         }
         return isDragging
     }
@@ -180,8 +216,10 @@ open class PagedView(
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!isDragging) {
-                    if (abs(ev.x - downX) > touchSlop || abs(ev.y - downY) > touchSlop) removeCallbacks(longPressRunnable)
-                    if (abs(ev.x - downX) > touchSlop) startDrag(ev) else return true
+                    val dx = ev.x - downX
+                    val dy = ev.y - downY
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) removeCallbacks(longPressRunnable)
+                    if (shouldStartHorizontalDrag(dx, dy)) startDrag(ev) else return true
                 }
                 if (leftDragging) {
                     // Use screen coordinates while homeLayer translates horizontally so motion stays 1:1.
@@ -195,16 +233,22 @@ open class PagedView(
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPressRunnable)
-                if (isDragging) release(ev) else if (!longPressed) { onEmptyTap?.invoke(ev.x, ev.y); performClick() }
+                val wasMidFlight = caughtMidFlight
+                caughtMidFlight = false
+                if (isDragging) release(ev)
+                else if (wasMidFlight) snapToPage(nearestPage(), pageSnapDuration)
+                else if (!longPressed) { onEmptyTap?.invoke(ev.x, ev.y); performClick() }
                 isDragging = false
                 recycleTracker()
             }
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPressRunnable)
+                val wasMidFlight = caughtMidFlight
+                caughtMidFlight = false
                 if (leftDragging) {
                     leftDragging = false
                     leftPageDelegate?.onLeftDragCancel()
-                } else if (isDragging) {
+                } else if (isDragging || wasMidFlight) {
                     applyOverscrollScale(0f)
                     snapToPage(nearestPage(), pageSnapDuration)
                 }
@@ -342,6 +386,8 @@ open class PagedView(
     }
 
     private fun addRawMovement(ev: MotionEvent) {
+        // Only needed when dragging from page 0 toward an active minus-one left page.
+        if (!leftDragging && (downScroll != 0 || leftPageDelegate?.hasLeftPage != true)) return
         val tracker = rawVelocityTracker ?: VelocityTracker.obtain().also { rawVelocityTracker = it }
         val screenEv = MotionEvent.obtain(ev)
         screenEv.setLocation(ev.rawX, ev.rawY)
@@ -353,5 +399,22 @@ open class PagedView(
     private fun recycleTracker() {
         velocityTracker?.recycle(); velocityTracker = null
         rawVelocityTracker?.recycle(); rawVelocityTracker = null
+    }
+
+    companion object {
+        /**
+         * True when `(dx, dy)` represents a deliberate horizontal page swipe rather than a vertical gesture.
+         * Uses [downwardBias] when `dy > 0` so downward drawer dismissal takes priority on natural thumb arcs.
+         */
+        internal fun shouldStartHorizontalDrag(
+            dx: Float,
+            dy: Float,
+            touchSlop: Float,
+            bias: Float = 1.2f,
+            downwardBias: Float = bias,
+        ): Boolean {
+            val requiredRatio = if (dy > 0f) downwardBias else bias
+            return abs(dx) > touchSlop && abs(dx) > abs(dy) * requiredRatio
+        }
     }
 }

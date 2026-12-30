@@ -116,13 +116,18 @@ class IconFactory(private val context: Context) {
         /** Icon theme › Comic: the app's colour with halftone dots and an ink border, the glyph yellow in thick ink. */
         const val LOOK_COMIC = "comic"
         /** Comic's ink border round the icon (Icons › Comic border, Prefs.comicBorder); off leaves just the plate. */
-        @Volatile var comicBorder = true
+        // (each of these four reads another space's value on a thread rendering that space's icons: RenderScope)
+        @Volatile private var comicBorderGlobal = true
+        var comicBorder: Boolean get() = RenderScope.local.get()?.comicBorder ?: comicBorderGlobal; set(v) { comicBorderGlobal = v }
         /** The icons' contour (One UI's emboss: a light rim along the top, a faint dark one all round; Satin's light rim; Icons › Icon contour, Prefs.iconShine). */
-        @Volatile var iconShine = true
+        @Volatile private var iconShineGlobal = true
+        var iconShine: Boolean get() = RenderScope.local.get()?.iconShine ?: iconShineGlobal; set(v) { iconShineGlobal = v }
         /** Icons › Icon colour: the colour Themed and Frosted icons take (opaque ARGB), or 0 for the colour palette's (Prefs.themeColor). */
-        @Volatile var themeColor = 0
+        @Volatile private var themeColorGlobal = 0
+        var themeColor: Int get() = RenderScope.local.get()?.themeColor ?: themeColorGlobal; set(v) { themeColorGlobal = v }
         /** Icons › Symbol colour: when true, Themed and Frosted draw their centre symbol in dark charcoal ([DARK_GLYPH_COLOR]) instead of white (Prefs.themeGlyphDark). */
-        @Volatile var themeGlyphDark = false
+        @Volatile private var themeGlyphDarkGlobal = false
+        var themeGlyphDark: Boolean get() = RenderScope.local.get()?.themeGlyphDark ?: themeGlyphDarkGlobal; set(v) { themeGlyphDarkGlobal = v }
         /** Dark symbol colour (Icons › Symbol colour › Dark): neutral charcoal (#474747) matching Material You's tone-30 dark glyph luminance without warm tint or pure AMOLED black. */
         const val DARK_GLYPH_CHANNEL = 0x47
         const val DARK_GLYPH_COLOR = 0xFF474747.toInt()
@@ -136,7 +141,7 @@ class IconFactory(private val context: Context) {
 
         /** True when this icon style tints its plates/veils with [themeAccent] (Colour palette when themeColor == 0). */
         fun usesPalette(themed: Boolean, dark: Boolean, minimal: Boolean, look: String): Boolean =
-            themed && !dark && (look == LOOK_CLEAR_COLOUR || (!minimal && look.isEmpty()))
+            themed && !dark && (look == LOOK_CLEAR_COLOUR || look == LOOK_PIXEL_MATCH || (!minimal && look.isEmpty()))
 
         /**
          * Estimates Android's Material You Tonal Spot `system_accent1_400` (CIE L* ≈ 60) from a wallpaper's
@@ -208,8 +213,17 @@ class IconFactory(private val context: Context) {
          * [createQuietCurrent], [QuietCurrent].
          */
         const val LOOK_QUIET_CURRENT = "quietcurrent"
+        /** Fine strokes on translucent plates. */
+        const val LOOK_QUIET = "quiet"
+        const val LOOK_CARBON = "carbon"
+        /** Icon theme › Cloud Clay: mist-porcelain extruded soft pillows with raised silicone brand symbols (N1). */
+        const val LOOK_CLOUD_CLAY = "cloudclay"
+        /** Icon theme › Obsidian Tactile: dark charcoal hardware keycaps with concave thumb-dish and status LED (N2). */
+        const val LOOK_OBSIDIAN_TACTILE = "obsidiantactile"
+        /** Icon theme › Pixel Match: the symbol tinted from the palette on a flat, much deeper (or paler) plate, as Pixel Launcher's. [createPixelMatch]. */
+        const val LOOK_PIXEL_MATCH = "pixelmatch"
         /** The looks that show the blurred wallpaper under the icon (Prefs.iconGlass): Stencil's cut-out, Clear Colour's and Puffy's glass. */
-        val GLASS_LOOKS = setOf(LOOK_STENCIL, LOOK_CLEAR_COLOUR, LOOK_PUFFY)
+        val GLASS_LOOKS = setOf(LOOK_STENCIL, LOOK_CLEAR_COLOUR, LOOK_PUFFY, LOOK_QUIET)
         /**
          * Its veil over the glass is the Icon colour (as Frosted's plate), the Icon transparency see-through at the top and
          * fading to this share of that at the foot (0.231's white veil ran 30 % to 11 %); the glow along its top edge is white (16 %).
@@ -342,6 +356,9 @@ class IconFactory(private val context: Context) {
         fun lookPlate(look: String, night: Boolean): Int = when (look) {
             LOOK_DOT -> if (night) DOT_PLATE_DARK else DOT_PLATE_LIGHT
             LOOK_STENCIL -> STENCIL_PLATE
+            LOOK_CARBON -> Carbon.PLATE
+            LOOK_CLOUD_CLAY -> Neumorph.CLAY_PLATE
+            LOOK_OBSIDIAN_TACTILE -> Neumorph.OBSIDIAN_PLATE
             LOOK_SATIN -> SATIN_PLATE
             LOOK_DOODLE -> if (night) DOODLE_PAPER_DARK else DOODLE_PAPER_LIGHT
             LOOK_SPRINKLES -> if (night) SPRINKLES_PLATE_DARK else SPRINKLES_PLATE_LIGHT
@@ -499,8 +516,8 @@ class IconFactory(private val context: Context) {
                  dark: Boolean = false, pkg: String? = null, minimal: Boolean = false, look: String = "",
                  lookMode: String = MODE_AUTO, iconPack: String = "", component: ComponentName? = null,
                  badgeUser: UserHandle? = null, packFallback: PackFallback = PackFallback(),
-                 maskUnthemed: Boolean = true): Pair<Bitmap, Bitmap> =
-        homeIconResult(d, size, night, themed, themeAll, plateAlpha, dark, pkg, minimal, look, lookMode, iconPack, component, badgeUser, packFallback, maskUnthemed)
+                 maskUnthemed: Boolean = true, quiet: QuietStyle = QuietStyle()): Pair<Bitmap, Bitmap> =
+        homeIconResult(d, size, night, themed, themeAll, plateAlpha, dark, pkg, minimal, look, lookMode, iconPack, component, badgeUser, packFallback, maskUnthemed, quiet)
             .let { it.icon to it.plain }
 
     /** Like [homeIcon], also reporting whether this individual icon requires blurred wallpaper glass behind it. */
@@ -508,7 +525,7 @@ class IconFactory(private val context: Context) {
                        dark: Boolean = false, pkg: String? = null, minimal: Boolean = false, look: String = "",
                        lookMode: String = MODE_AUTO, iconPack: String = "", component: ComponentName? = null,
                        badgeUser: UserHandle? = null, packFallback: PackFallback = PackFallback(),
-                       maskUnthemed: Boolean = true): RenderedIcon {
+                       maskUnthemed: Boolean = true, quiet: QuietStyle = QuietStyle()): RenderedIcon {
         val chrome = pkg in CHROME
         val normal = if (chrome) createChrome(size, dark = false) else create(d, size, night)
         if (iconPack.isNotEmpty() && pkg != null) {
@@ -530,6 +547,7 @@ class IconFactory(private val context: Context) {
                     dark = packFallback.dark,
                     pkg = pkg,
                     minimal = packFallback.minimal,
+                    quiet = quiet.copy(shape = IconShape.current),
                     look = packFallback.look,
                     lookMode = lookMode,
                 )
@@ -548,6 +566,11 @@ class IconFactory(private val context: Context) {
         val forced = pkg in FORCE_TONAL
         // a real themed version only exists for adaptive icons with a monochrome layer
         val hasMono = (d as? android.graphics.drawable.AdaptiveIconDrawable)?.monochrome != null && !forced
+        fun outlineSource(): Bitmap {
+            val mono = (d as? AdaptiveIconDrawable)?.monochrome
+            return if (hasMono && mono != null) monoGlyph(mono, 96)
+            else createTonal(d, 96, night, glyphOnly = true, bare = true)
+        }
         val styled = themed && look.isNotEmpty() && (hasMono || themeAll || forced)
         val out = when {
             dark && chrome -> createChrome(size, dark = true)
@@ -562,9 +585,24 @@ class IconFactory(private val context: Context) {
             themed && look == LOOK_PUFFY -> runCatching { createPuffy(d, size, pkg) }.onFailure { android.util.Log.w("IconFactory", "Puffy icon failed: $pkg", it) }.getOrNull() ?: normal
             // Liquid Silk too works from each app's own icon
             themed && look == LOOK_FLUID -> runCatching { createFluid(d, size, pkg) }.onFailure { android.util.Log.w("IconFactory", "Liquid Silk icon failed: $pkg", it) }.getOrNull() ?: normal
-            // Quiet Current too works from each app's own icon, plate-less
+            themed && look == LOOK_CARBON -> runCatching {
+                Carbon.render(context, size, pkg, ::outlineSource)
+            }.onFailure { android.util.Log.w("IconFactory", "Carbon icon failed: $pkg", it) }.getOrNull() ?: normal
+            themed && look == LOOK_CLOUD_CLAY -> runCatching {
+                Neumorph.render(Neumorph.Style.CLOUD_CLAY, size, pkg, brandColor(d) ?: 0xFF343D4F.toInt(), fallback = ::outlineSource)
+            }.onFailure { android.util.Log.w("IconFactory", "Cloud Clay icon failed: $pkg", it) }.getOrNull() ?: normal
+            themed && look == LOOK_OBSIDIAN_TACTILE -> runCatching {
+                Neumorph.render(Neumorph.Style.OBSIDIAN_TACTILE, size, pkg, brandColor(d) ?: 0xFF343D4F.toInt(), fallback = ::outlineSource)
+            }.onFailure { android.util.Log.w("IconFactory", "Obsidian Tactile icon failed: $pkg", it) }.getOrNull() ?: normal
+            themed && look == LOOK_QUIET -> runCatching {
+                Quiet.render(size, pkg, quiet, ::outlineSource)
+            }.onFailure { android.util.Log.w("IconFactory", "Quiet icon failed: $pkg", it) }.getOrNull() ?: normal
+            // Quiet Current works from each app’s own icon, plate-less.
             themed && look == LOOK_QUIET_CURRENT -> runCatching { createQuietCurrent(d, size, pkg) }.onFailure { android.util.Log.w("IconFactory", "Quiet Current icon failed: $pkg", it) }.getOrNull() ?: normal
             themed && look == LOOK_MINIMAL_COLOUR -> runCatching { createMinimalColour(d, size, pkg) }.onFailure { android.util.Log.w("IconFactory", "Minimal Colour icon failed: $pkg", it) }.getOrNull() ?: normal
+            themed && look == LOOK_PIXEL_MATCH && (hasMono || themeAll || forced) -> runCatching {
+                createPixelMatch(d, size, lookNight(lookMode, night), hasMono)
+            }.onFailure { android.util.Log.w("IconFactory", "Pixel Match icon failed: $pkg", it) }.getOrNull() ?: normal
             styled -> runCatching { createLook(d, size, lookNight(lookMode, night), look, hasMono, pkg?.hashCode() ?: 0) }.onFailure { android.util.Log.w("IconFactory", "$look icon failed: $pkg", it) }.getOrNull() ?: normal
             themed && minimal && hasMono -> createMinimal(d, size)
             themed && minimal && (themeAll || forced) -> createTonal(d, size, night, glyphOnly = true)
@@ -723,6 +761,24 @@ class IconFactory(private val context: Context) {
         glyph.setTint(fg)
         val themed = AdaptiveIconDrawable(android.graphics.drawable.ColorDrawable(bg), glyph)
         return create(themed, size, night = false, opaqueBase = plateAlpha >= 1f)
+    }
+
+    /**
+     * Pixel Match icon ([LOOK_PIXEL_MATCH]): the symbol (the monochrome layer, or for apps without one the tonal
+     * glyph) in [PixelMatch]'s tint on its flat plate. No contour, as on Pixel.
+     */
+    private fun createPixelMatch(src: Drawable, size: Int, night: Boolean, hasMono: Boolean): Bitmap {
+        val tones = PixelMatch.tones(context, picked(), night)
+        val mono = (src as? AdaptiveIconDrawable)?.monochrome
+        val glyph = if (hasMono && mono != null) monoGlyph(mono, size) else createTonal(src, size, night, glyphOnly = true, bare = true)
+        val layers = blank(size)
+        val c = Canvas(layers)
+        c.drawColor(tones.plate)
+        c.drawBitmap(glyph, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = android.graphics.PorterDuffColorFilter(tones.ink, PorterDuff.Mode.SRC_IN)
+        })
+        glyph.recycle()
+        return clip(layers, size)
     }
 
     /** Minimal icon: [createThemed]'s glyph on its own, no plate ([minimal]). Falls back to the normal icon. */

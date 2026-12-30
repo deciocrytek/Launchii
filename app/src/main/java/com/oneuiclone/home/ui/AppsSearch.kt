@@ -7,6 +7,7 @@ import android.animation.TimeInterpolator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.SearchManager
+import com.oneuiclone.home.settings.beforeUsageAccess
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -22,7 +23,6 @@ import android.net.Uri
 import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
-import android.os.Build
 import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
@@ -47,15 +47,10 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import com.oneuiclone.home.device.DeviceProfile
 import com.oneuiclone.home.model.AppInfo
 import com.oneuiclone.home.model.AppKey
 import com.oneuiclone.home.motion.Easing
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.exp
@@ -100,6 +95,7 @@ class AppsSearch(
     private val sources: SearchSources,
     /** Apps already on Home page 1 (its icons, folders and the dock): left out of the most-used row. */
     private val firstPage: () -> Set<AppKey>,
+    private val spaceApps: Set<AppKey>,
     /** The blurred wallpaper the open bar is frosted with (fixed to the window); null for a plain translucent bar. */
     private val glass: WidgetGlass? = null,
     /** Contacts: the launcher starts [Intent] with its open animation. */
@@ -131,6 +127,8 @@ class AppsSearch(
         val ink: Int? = null,
         /** The pill isn't on screen: the bar stays where it rests and fades with the results instead of morphing. */
         val fade: Boolean = false,
+        /** Home's split pill has a trailing Space chip. Its touch targets stay on Home. */
+        val spaceButton: HomeSearchButton? = null,
     )
 
     private val field = EditText(context)
@@ -194,8 +192,8 @@ class AppsSearch(
     private var pillGlass: WidgetGlass? = null
     /** How much of [pillGlass] shows (0..1): a pill without glass gains it as it grows into the frosted bar. */
     private var glassAlpha = 0f
-    /** The frosted bar's top-lit rim (0..1), coming in with the morph. */
-    private var sheen = 0f
+    /** Width progress (0..1) shared by the Home chip and the open bar’s rim. */
+    private var barExpansion = 0f
     /**
      * How much of the Apps screen's dim ([FROST_DIM]) lies over the glass (0..1): it comes and goes with the morph,
      * so a pill landing on Home's (whose glass has no dim) matches it exactly. 0.215–0.225 dimmed Home-glass pills all the
@@ -229,7 +227,7 @@ class AppsSearch(
             val r = pillBg.cornerRadius
             pillAt.reset(); pill.transformMatrixToGlobal(pillAt)
             val g = pillGlass
-            if (g != null && glassAlpha > 0f && glassPaint.aim(g, pillAt)) {
+            if (g != null && glassAlpha > 0f && glassPaint.aim(g, pillAt, canvas.isHardwareAccelerated)) {
                 glassPaint.paint.alpha = (glassAlpha * 255).roundToInt()
                 rect.set(bounds)
                 canvas.drawRoundRect(rect, r, r, glassPaint.paint)
@@ -238,19 +236,20 @@ class AppsSearch(
                 canvas.drawRoundRect(rect, r, r, dim)
             }
             super.draw(canvas)
-            if (sheen > 0f) {
+            origin.spaceButton?.drawSpace(canvas, bounds.width(), bounds.height(), SearchPillMotion.space(barExpansion))
+            if (barExpansion > 0f) {
                 val half = rim.strokeWidth / 2f
                 rect.set(bounds); rect.inset(half, half)
                 rimMatrix.setScale(1f, rect.height()); rimMatrix.postTranslate(0f, rect.top)
                 rim.shader.setLocalMatrix(rimMatrix)
-                rim.alpha = (sheen * 255).roundToInt()
+                rim.alpha = (barExpansion * 255).roundToInt()
                 canvas.drawRoundRect(rect, r - half, r - half, rim)
             }
         }
     }
 
     /** Cached Play Store titles so installed apps match their Play Store names too. */
-    private val playNames = com.oneuiclone.home.model.PlayStoreNames.get(context)
+    private val playNames = com.oneuiclone.home.ui.onlineSearch?.names(context)
     private val playNamesListener: () -> Unit = {
         indexVersion = -1L
         if (isOpen) {
@@ -271,11 +270,11 @@ class AppsSearch(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         glass?.views?.add(pill)
-        playNames.addListener(playNamesListener)
+        playNames?.addListener(playNamesListener)
     }
 
     override fun onDetachedFromWindow() {
-        playNames.removeListener(playNamesListener)
+        playNames?.removeListener(playNamesListener)
         glass?.views?.remove(pill)
         super.onDetachedFromWindow()
     }
@@ -410,8 +409,8 @@ class AppsSearch(
     private val riseFallback = Runnable { if (isOpen) startRise(Easing.IME_DURATION, Easing.IME) }
 
     private val main = Handler(Looper.getMainLooper())
-    private val net = Executors.newSingleThreadExecutor { r -> Thread(r, "web-suggest") }
-    private val playNet = Executors.newSingleThreadExecutor { r -> Thread(r, "play-suggest") }
+    private val net = onlineSearch?.let { Executors.newSingleThreadExecutor { r -> Thread(r, "web-suggest") } }
+    private val playNet = onlineSearch?.let { Executors.newSingleThreadExecutor { r -> Thread(r, "play-suggest") } }
     private var pendingFetch: Runnable? = null
     private var pendingPlay: Runnable? = null
     private var pendingInputType: Runnable? = null
@@ -516,7 +515,8 @@ class AppsSearch(
         field.setOnEditorActionListener { _, action, ev ->
             if (action == EditorInfo.IME_ACTION_GO || ev?.keyCode == KeyEvent.KEYCODE_ENTER) {
                 val target = enterTarget
-                if (target != null) target.performClick() else field.text.toString().trim().takeIf { it.isNotEmpty() }?.let { webSearch(it) }
+                if (target != null) target.performClick()
+                else if (onlineSearch != null) field.text.toString().trim().takeIf { it.isNotEmpty() }?.let { webSearch(it) }
                 true
             } else false
         }
@@ -544,12 +544,12 @@ class AppsSearch(
     private var indexVersion = -1L
     private val index: List<SearchMatch.Entry<AppInfo>>
         get() {
-            val v = playNames.version
+            val v = playNames?.version ?: 0L
             if (indexCache.isEmpty() || indexVersion != v) {
                 indexVersion = v
                 indexCache = apps().map { a ->
                     val pkg = a.key.component.packageName
-                    SearchMatch.Entry(a, a.label, pkg, SearchMatch.extraNames(a.appLabel, playNames.get(pkg)))
+                    SearchMatch.Entry(a, a.label, pkg, SearchMatch.extraNames(a.appLabel, playNames?.get(pkg)))
                 }
             }
             return indexCache
@@ -576,7 +576,8 @@ class AppsSearch(
         val raw = q.trim()
         answer = findAnswer(raw, query)
         playAnswer = findPlayAnswer(raw, query, appsList, answer)
-        webList = listOf(raw) + webList.drop(1).filter { it.startsWith(raw, ignoreCase = true) && !it.equals(raw, ignoreCase = true) }
+        webList = if (manualSearch.isNotEmpty()) manualSearch.map { it.label }
+            else listOf(raw) + webList.drop(1).filter { it.startsWith(raw, ignoreCase = true) && !it.equals(raw, ignoreCase = true) }
         contactsList = (contactsList + seenContacts.values).distinctBy { it.id }.filter { c -> normalize(c.name).split(' ', '-', '.').any { it.startsWith(query) } }.take(SearchSources.MAX_MATCHES)
         if (!autoCorrectOn && appsList.isEmpty() && contactsList.isEmpty() && SearchAnswers.shouldEnableAutoCorrect(q)) {
             setAutoCorrect(true)
@@ -612,11 +613,12 @@ class AppsSearch(
         main.post(r)
     }
 
-    /** The [MAX_APPS] most used apps that aren't on Home page 1 (topped up from the rest when there's little history). */
+    /** Prefer the active Space when opened from its pill. Otherwise omit apps already visible on page one. */
     private fun mostUsed(): List<AppInfo> {
-        val skip = firstPage()
+        val skip = if (spaceApps.isEmpty()) firstPage() else emptySet()
         return index.map { it.item }.filter { it.key !in skip }
-            .sortedByDescending { scores[it.key] ?: 0.0 }.take(MAX_APPS)
+            .sortedWith(compareByDescending<AppInfo> { it.key in spaceApps }
+                .thenByDescending { scores[it.key] ?: 0.0 }).take(MAX_APPS)
     }
 
     /**
@@ -627,9 +629,10 @@ class AppsSearch(
      */
     private fun matches(query: String): List<AppInfo> {
         val top = picks.top(query)
-        val matched = index.mapNotNull { e -> SearchMatch.tier(e, query).takeIf { it >= 0 }?.let { e.item to it } }
+        val matched = index.mapNotNull { e -> SearchMatch.tier(e, query, e.item.key in spaceApps).takeIf { it >= 0 }?.let { e.item to it } }
             .sortedWith(compareBy<Pair<AppInfo, Int>> { if (it.first.key == top) 0 else 1 }
                 .thenBy { it.second }
+                .thenByDescending { it.first.key in spaceApps }
                 .thenByDescending { picks.use(it.first.key) }
                 .thenByDescending { picks.recent(it.first.key) }
                 .thenByDescending { scores[it.first.key] ?: 0.0 })
@@ -680,9 +683,10 @@ class AppsSearch(
             fun height(rows: Int) = if (rows == 0) 0 else rows * chip + (rows - 1) * chipGap + gap
             fun webFits(h: Int) = ((h - gap - 2 * dp.dpi(CARD_PAD_DP)) / dp.dpi(ROW_DP)).coerceIn(0, MAX_WEB)
             var rows = if (invite) 1 else (contactsList.size + 1) / 2
-            while (rows > 0 && webFits(room - height(rows)) < 1) rows--
+            val reserved = manualSearch.size.coerceAtLeast(1)
+            while (rows > 0 && webFits(room - height(rows)) < reserved) rows--
             showContacts(if (invite) emptyList() else contactsList.take(rows * 2), invite && rows > 0, chip)
-            showWeb(webList.take(webFits(room - height(rows)).coerceAtLeast(1)))
+            showWeb(webList.take(webFits(room - height(rows)).coerceAtLeast(reserved)))
         }
         updateEnterTarget()
     }
@@ -713,7 +717,7 @@ class AppsSearch(
             results.addCell(v, i % 4, i / 4)
             if (old.getOrNull(i) != a.key) reveal(v)
         }
-        results.layoutParams = results.layoutParams.apply { height = if (list.isEmpty()) 0 else results.rows * dp.cellHeight }
+        results.layoutParams = results.layoutParams.apply { height = if (list.isEmpty()) 0 else results.rows * dp.wholeCellHeight }
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -722,11 +726,12 @@ class AppsSearch(
 
     private fun fetchSuggestions(q: String, query: String) {
         pendingFetch?.let { main.removeCallbacks(it) }
+        val provider = onlineSearch ?: return
         if (q.isEmpty() || !settings.webSuggestions) return
         val r = Runnable {
-            net.execute {
+            net?.execute {
                 if (!isOpen) return@execute
-                val list = try { suggest(q) } catch (_: Exception) { emptyList() }
+                val list = try { provider.suggest(q) } catch (_: Exception) { emptyList() }
                 main.post {
                     if (!isOpen || field.text.toString().trim() != q || list.isEmpty()) return@post
                     if (SearchAnswers.suggestsApp(query, list)) {
@@ -747,19 +752,20 @@ class AppsSearch(
      */
     private fun fetchPlayApp(raw: String, query: String) {
         pendingPlay?.let { main.removeCallbacks(it) }
+        val provider = onlineSearch ?: return
         if (appsList.isNotEmpty() || answer != null) return
         if (!SearchAnswers.mayBeApp(raw, query) || query in playCache) return
         if (!settings.webSuggestions || playIcon() == null) return
         val r = Runnable {
-            playNet.execute {
+            playNet?.execute {
                 if (!isOpen) return@execute
-                val (ok, hero) = try { true to playHero(raw) } catch (_: Exception) { false to null }
+                val (ok, hero) = try { true to provider.playHero(raw) } catch (_: Exception) { false to null }
                 if (!ok) return@execute
                 main.post {
                     playCache[query] = hero
                     val installedHero = hero?.takeIf { h -> apps().any { it.key.component.packageName == h.pkg } }
                     if (installedHero != null) {
-                        playNames.remember(installedHero.pkg, installedHero.title)
+                        playNames?.remember(installedHero.pkg, installedHero.title)
                         indexVersion = -1L
                     }
                     if (!isOpen || field.text.toString().trim() != raw) return@post
@@ -779,38 +785,6 @@ class AppsSearch(
         }
         pendingPlay = r
         main.postDelayed(r, 200)
-    }
-
-    /** Fetches the Play Store apps search page and extracts its featured hero app, if any. */
-    private fun playHero(q: String): SearchAnswers.PlayApp? {
-        val lang = Locale.getDefault().toLanguageTag()
-        val url = URL("https://play.google.com/store/search?c=apps&hl=$lang&q=" + URLEncoder.encode(q, "UTF-8"))
-        val c = url.openConnection() as HttpURLConnection
-        c.connectTimeout = 2500; c.readTimeout = 2500
-        c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36")
-        return try {
-            if (c.responseCode != HttpURLConnection.HTTP_OK) throw java.io.IOException("HTTP ${c.responseCode}")
-            val body = c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            SearchAnswers.parsePlayHero(body)
-        } finally {
-            c.disconnect()
-        }
-    }
-
-    /** Google's public autocomplete endpoint: `["query", ["suggestion", …]]`. */
-    private fun suggest(q: String): List<String> {
-        val lang = Locale.getDefault().toLanguageTag()
-        val url = URL("https://suggestqueries.google.com/complete/search?client=firefox&ie=UTF-8&oe=UTF-8&hl=$lang&q=" +
-            URLEncoder.encode(q, "UTF-8"))
-        val c = url.openConnection() as HttpURLConnection
-        c.connectTimeout = 2500; c.readTimeout = 2500
-        return try {
-            val body = c.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val arr = org.json.JSONArray(body).getJSONArray(1)
-            (0 until arr.length()).map { arr.getString(it) }
-        } finally {
-            c.disconnect()
-        }
     }
 
     /** The typed query, then Google's suggestions; [render] decides how many show. */
@@ -833,7 +807,13 @@ class AppsSearch(
             clipToOutline = true
         }
         list.forEachIndexed { i, s ->
-            val r = row(MagnifierView(context, 0xCCFAFAFA.toInt()), 20f, s, null, true) { webSearch(s) }
+            val action = manualSearch.getOrNull(i)
+            val icon = if (action?.market == true) playIcon() else null
+            val leading = if (icon == null) MagnifierView(context, 0xCCFAFAFA.toInt())
+                else ImageView(context).apply { setImageDrawable(icon) }
+            val r = row(leading, 20f, s, null, action == null) { v ->
+                if (action == null) webSearch(s) else openExternalSearch(v, action)
+            }
             card.addView(r, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp.dpi(ROW_DP)))
             if (old.getOrNull(i) != s) reveal(r)
         }
@@ -867,7 +847,11 @@ class AppsSearch(
             }
             if (intent != null) return Answer("set|${st.title}", st.title, "Settings · ${st.place}", answerIcons.getOrPut("set|${intent.action}") {
                 try { context.packageManager.resolveActivity(intent, 0)?.loadIcon(context.packageManager) } catch (_: Exception) { null }
-            }, null) { v -> onOpenIntent(v, Intent(intent)) }
+            }, null) { v ->
+                if (intent.action == android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)
+                    context.beforeUsageAccess { onOpenIntent(v, Intent(intent)) }
+                else onOpenIntent(v, Intent(intent))
+            }
         }
         return null
     }
@@ -877,7 +861,7 @@ class AppsSearch(
      * matched and the query is confirmed as an app by Play Store's hero match or Google autocomplete ("<query> app").
      */
     private fun findPlayAnswer(raw: String, query: String, apps: List<AppInfo>, localAnswer: Answer?): Answer? {
-        if (apps.isNotEmpty() || localAnswer != null || !SearchAnswers.mayBeApp(raw, query)) return null
+        if (onlineSearch == null || apps.isNotEmpty() || localAnswer != null || !SearchAnswers.mayBeApp(raw, query)) return null
         val play = playIcon() ?: return null
         playCache[query]?.let { hero ->
             if (apps().any { it.key.component.packageName == hero.pkg }) return null
@@ -903,8 +887,7 @@ class AppsSearch(
 
     private fun copy(value: String) {
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Result", value))
-        // Android 13 and later show their own confirmation
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, "Copied $value", Toast.LENGTH_SHORT).show()
+        // (Android shows its own confirmation)
     }
 
     /** One row in a card like Google's, only rebuilt (and faded in) when the answer changes. */
@@ -1021,7 +1004,7 @@ class AppsSearch(
         shownContacts = keys
         shownChipHeight = chip
         val chips = if (invite) {
-            listOf(chip(ContactAvatar(context, null, "", 0xFF3E91FF.toInt()), "Allow access to show contacts", false) { onRequestContacts() })
+            listOf(chip(ContactAvatar(context, null, "", 0xFF3E91FF.toInt()), if (FAVORITES_FIRST) "Allow contacts to see favorites" else "Allow access to show contacts", false) { onRequestContacts() })
         } else list.map { c ->
             chip(ContactAvatar(context, c.photo, c.name, avatarColor(c.name)), c.name, true) {
                 sources.contactOpened(c)
@@ -1086,6 +1069,23 @@ class AppsSearch(
         return android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33FFFFFF), glass, glass)
     }
 
+    private fun loadSuggestions() {
+        scores = sources.snapshot.scores
+        picks = sources.picks()
+        suggested = if (sources.contactsAllowed) sources.snapshot.contacts else emptyList()
+        if (FAVORITES_FIRST) sources.refreshContacts(::updateSuggestions)
+    }
+
+    private fun updateSuggestions(contacts: List<SearchSources.Contact>) {
+        if (!isOpen) return
+        suggested = contacts
+        // A delayed favorites response must never replace the user's typed matches.
+        if (field.text.isNullOrBlank()) {
+            contactsList = contacts
+            render()
+        }
+    }
+
     /** After the READ_CONTACTS prompt: search again with the answer, and bring the keyboard back. */
     fun onContactsPermission(granted: Boolean) {
         if (!isOpen) return
@@ -1093,9 +1093,9 @@ class AppsSearch(
         val raw = field.text.toString().trim()
         render()                                       // the invitation goes either way
         // asked for from this search: its suggestions may come in now
-        if (granted) sources.refresh(force = true) {
-            suggested = sources.snapshot.contacts
-            if (isOpen && field.text.isNullOrBlank()) { contactsList = suggested; render() }
+        if (granted) {
+            if (FAVORITES_FIRST) sources.refreshContacts(::updateSuggestions)
+            else sources.refresh(force = true) { updateSuggestions(sources.snapshot.contacts) }
         }
         if (raw.isNotEmpty()) querySources(raw)
         field.requestFocus()
@@ -1235,6 +1235,20 @@ class AppsSearch(
         return super.onTouchEvent(ev)
     }
 
+    /** The rows stay in place as the user types. Read the current text only on an explicit tap. */
+    private fun openExternalSearch(view: View, action: SearchAction) {
+        val text = field.text.toString().trim()
+        if (text.isEmpty()) return
+        val query = Uri.encode(text)
+        val market = if (action.market)
+            Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=$query&c=apps")).setPackage(PLAY_STORE)
+        else null
+        val intent = market?.takeIf { it.resolveActivity(context.packageManager) != null }
+            ?: Intent(Intent.ACTION_VIEW, Uri.parse(action.url + query))
+        if (intent.resolveActivity(context.packageManager) != null) onOpenIntent(view, intent)
+        else android.widget.Toast.makeText(context, "No app available to open this search", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
     /** Hands the query to the Google app (or the browser when it isn't installed). */
     private fun webSearch(q: String) {
         val search = Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, q).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1301,10 +1315,20 @@ class AppsSearch(
         pillGlass = o.glass ?: glass
         glassAlpha = if (o.glass != null) 1f else g
         frostDim = g
-        sheen = g
+        barExpansion = g
         val ink = argb.evaluate(g, o.ink ?: colors.hint, frostHint) as Int
         glyph.color = ink
         field.setHintTextColor(ink)
+        o.spaceButton?.let { home ->
+            // Hide compact Search before its letters reach the Space chip. Dissolve typed text
+            // earlier, while the field is still wide, without racing a separate alpha animator.
+            if (!isOpen && field.length() > 0) {
+                field.alpha = SearchPillMotion.query(g)
+                if (field.alpha == 0f) field.text = null
+            } else {
+                field.alpha = SearchPillMotion.hint(g, home.compact, closingQuery)
+            }
+        }
         // the glass is fixed to the window: wherever the pill moves (keyboard, bounce, lift), it's redrawn there
         pillNow.reset(); pill.transformMatrixToGlobal(pillNow)
         if (pillNow != pillAt) pill.invalidate()
@@ -1383,8 +1407,7 @@ class AppsSearch(
 
     /** [fromAbove]: a swipe down opened it, so the results drop into place instead of rising (same fade, length and curve). */
     fun open(from: Origin, fromAbove: Boolean = false) {
-        sources.snapshot.let { scores = it.scores; suggested = it.contacts }
-        picks = sources.picks()
+        loadSuggestions()
         origin = from
         isOpen = true
         visibility = VISIBLE
@@ -1510,8 +1533,8 @@ class AppsSearch(
         pendingInputType?.let { main.removeCallbacks(it) }
         pendingSources?.let { main.removeCallbacks(it) }
         autoCorrectOn = false
-        net.shutdownNow()
-        playNet.shutdownNow()
+        net?.shutdownNow()
+        playNet?.shutdownNow()
         context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(field.windowToken, 0)
         field.isCursorVisible = false
     }
@@ -1522,13 +1545,19 @@ class AppsSearch(
      */
     fun shutdown() {
         isOpen = false
-        net.shutdownNow()
-        playNet.shutdownNow()
+        net?.shutdownNow()
+        playNet?.shutdownNow()
         main.removeCallbacksAndMessages(null)
     }
 
-    /** The query dissolves into the hint, so the pill lands showing "Search" like the one it becomes. */
+    private var closingQuery = false
+
+    /** A split pill dissolves its query in layoutPill, in sync with its changing width. */
     private fun dissolveQuery() {
+        if (origin.spaceButton != null) {
+            closingQuery = field.length() > 0
+            return
+        }
         if (field.length() > 0) field.animate().alpha(0f).setDuration(110).withEndAction {
             field.text = null
             field.animate().alpha(1f).setDuration(150).start()
@@ -1547,8 +1576,7 @@ class AppsSearch(
      * keyboard until [endLift]. [fromAbove]: a swipe down, so the results drop in instead of rising.
      */
     fun beginLift(from: Origin, fromAbove: Boolean = false) {
-        sources.snapshot.let { scores = it.scores; suggested = it.contacts }
-        picks = sources.picks()
+        loadSuggestions()
         riseDriven = false                                       // the finger places the bar
         anim?.cancel()
         origin = from

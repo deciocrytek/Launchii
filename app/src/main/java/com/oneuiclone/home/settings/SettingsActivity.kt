@@ -1,9 +1,11 @@
 package com.oneuiclone.home.settings
 
+import com.oneuiclone.home.ui.onlineSearch
 import android.app.WallpaperManager
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.RenderEffect
 import android.graphics.Shader
@@ -29,6 +31,7 @@ import android.widget.TextView
 import com.oneuiclone.home.AppBubbles
 import com.oneuiclone.home.AppUpdate
 import com.oneuiclone.home.BadgeService
+import com.oneuiclone.home.R
 import com.oneuiclone.home.icons.IconShape
 import com.oneuiclone.home.ui.Fonts
 import com.oneuiclone.home.ui.LiveWallpaper
@@ -101,13 +104,13 @@ class SettingsActivity : OneUiPage() {
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12f), dp(36f), dp(4f), 0) }
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titles.addView(TextView(this).apply {
-            text = getString(com.oneuiclone.home.R.string.app_name)
+            text = getString(R.string.app_name)
             setTextColor(this@SettingsActivity.text); setTextSize(TypedValue.COMPLEX_UNIT_SP, 34f)
             typeface = Fonts.ui(this@SettingsActivity, 700)
             letterSpacing = -0.02f
         })
         titles.addView(TextView(this).apply {
-            text = "Home screen settings"
+            text = "Home screen settings · ${getString(R.string.edition_name)}"
             setTextColor(sub); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Fonts.ui(this@SettingsActivity, 400)
         })
@@ -194,16 +197,17 @@ class SettingsActivity : OneUiPage() {
         val down = when { prefs.swipeDownSearch -> "search"; prefs.swipeDownNotifications -> "notifications"; else -> "nothing" }
         val gestures = "Down: $down" + if (!prefs.swipeDownSearch && prefs.swipeUpSearch) " · Up: search" else ""
         tilePair(
-            tile(Glyphs.APPS, "Layout", "${prefs.homeCols}×${prefs.homeRows} · Apps ${prefs.appsCols}×${prefs.appsRows}") { openSection(SettingsSectionActivity.LAYOUT) },
+            tile(Glyphs.APPS, "Home & Apps", "Apps ${prefs.appsCols}×${prefs.appsRows}${getString(R.string.apps_subtitle_suffix)}") { openSection(SettingsSectionActivity.HOME_APPS) },
             tile(Glyphs.MOTION, "Animations", "Opening: ${SettingsIndex.openName(prefs.openAnimation)}") {
                 startActivity(Intent(this, OpeningAnimationActivity::class.java))
             })
         tilePair(
-            tile(Glyphs.SEARCH, "Search", "Web suggestions ${if (prefs.webSuggestions) "on" else "off"}") { openSection(SettingsSectionActivity.SEARCH) },
+            tile(Glyphs.SEARCH, "Search", if (onlineSearch == null) "Apps, contacts and keyboard"
+                else "Web suggestions ${if (prefs.webSuggestions) "on" else "off"}") { openSection(SettingsSectionActivity.SEARCH) },
             tile(Glyphs.TOUCH, "Gestures", gestures) { openSection(SettingsSectionActivity.GESTURES) })
         list.addView(View(this), LinearLayout.LayoutParams(1, dp(4f)))
 
-        val app = getString(com.oneuiclone.home.R.string.app_name)
+        val app = getString(R.string.app_name)
         card {
             withIcon(linkRow("Folders & widgets", "Pop-up folders ${if (prefs.popupFolders) "on" else "off"}") { openSection(SettingsSectionActivity.FOLDERS) }, Glyphs.FOLDER)
             val granted = BadgeService.isEnabled(this)
@@ -224,6 +228,17 @@ class SettingsActivity : OneUiPage() {
             withIcon(linkRow("About $app", "$version" + (AppUpdate.available?.let { " · ${it.version} is ready" } ?: "")) {
                 openSection(SettingsSectionActivity.ABOUT)
             }, Glyphs.INFO)
+        }
+        card {
+            withIcon(row("Restart $app", "If something looks stuck: restarts Home, the live wallpaper and the rest of $app",
+                sub, null, {
+                    android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Restart $app?")
+                        .setMessage("Your Home screen and wallpaper go away for a moment and come back fresh. Nothing is lost.")
+                        .setPositiveButton("Restart") { _, _ -> com.oneuiclone.home.Restart.request(this) }
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show()
+                }), Glyphs.REFRESH)
         }
         list.addView(TextView(this).apply {
             text = "Developed by ${Developer.HANDLE}"
@@ -285,37 +300,60 @@ class SettingsActivity : OneUiPage() {
         c.setOnClickListener { startActivity(Intent(this, WallpaperStyleActivity::class.java)) }
     }
 
-    private fun heroWidth() = (resources.displayMetrics.widthPixels - dp(12f) * 2 - dp(10f)) / 2
+    /** One of the three hero cards' width (Wallpaper, Icons, Spaces side by side, 8 dp apart). */
+    private fun heroWidth() = (resources.displayMetrics.widthPixels - dp(12f) * 2 - dp(8f) * 2) / 3
 
-    /** Wallpaper and Icons, side by side and a third of the screen tall: the wallpaper itself, and four of your icons on it. */
+    /**
+     * Wallpaper, Icons and Spaces (0.360), side by side, each 3 wide by 5 tall: the wallpaper itself, four of your
+     * icons on it (centred between the card's top and its name), and your spaces fanned with the one in use in front.
+     */
     private fun heroes() {
-        val h = minOf((resources.displayMetrics.heightPixels * 0.33f).toInt(), (heroWidth() * 1.9f).toInt())
+        val w = heroWidth()
+        val h = w * 5 / 3
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val blur = prefs.homeBlur
         val live = LiveWallpaper.isActive(this)
-        val wallSummary = "Blur ${if (blur) "on" else "off"} · Live wallpaper ${if (live) "on" else "off"} · Colour palette"
+        val wallSummary = listOfNotNull("Blur".takeIf { blur }, "Live".takeIf { live }).joinToString(" · ").ifEmpty { "Colour palette" }
         val wall = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(wallBitmap) }
         row.addView(hero("Wallpaper", wallSummary, listOf(wall)) { startActivity(Intent(this, WallpaperStyleActivity::class.java)) },
-            LinearLayout.LayoutParams(0, h, 1f).apply { marginEnd = dp(5f) })
+            LinearLayout.LayoutParams(0, h, 1f).apply { marginEnd = dp(4f) })
 
         val iconsBg = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP; setImageBitmap(wallBitmap)
             setRenderEffect(RenderEffect.createBlurEffect(dp(10f).toFloat(), dp(10f).toFloat(), Shader.TileMode.CLAMP))
             setColorFilter(0x26000000)
         }
-        val icons = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_START; setImageBitmap(iconsBitmap) }
+        val icons = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setImageBitmap(iconsBitmap) }
         wallViews = listOf(wall, iconsBg)
         iconsView = icons
-        val style = IconThemeActivity.activeName(this, prefs)
-        row.addView(hero("Icons", "$style · ${IconShape.name(prefs.iconShape)} · size ${prefs.iconScale}%", listOf(iconsBg, icons)) {
+        row.addView(hero("Icons", IconThemeActivity.activeName(this, prefs), listOf(iconsBg), above = icons) {
             startActivity(Intent(this, IconThemeActivity::class.java))
-        }, LinearLayout.LayoutParams(0, h, 1f).apply { marginStart = dp(5f) })
+        }, LinearLayout.LayoutParams(0, h, 1f).apply { marginStart = dp(4f); marginEnd = dp(4f) })
+
+        val L = com.oneuiclone.home.model.Layouts
+        val spaces = L.list(this)
+        val active = L.activeId(this)
+        val order = spaces.filter { it.id == active } + spaces.filter { it.id != active }
+        val thumbs = order.take(3).map { s ->
+            try { L.thumbFile(this, s.id).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path) } } catch (_: Exception) { null }
+                ?: if (s.id == active) homeBitmap else null
+        }
+        val spacesBg = View(this).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(primarySoft, cardColor))
+        }
+        val fan = SpacesFan(this, thumbs, bg, d)
+        row.addView(hero("Spaces", "${L.active(this).name} in use", listOf(spacesBg), above = fan) {
+            openSection(SettingsSectionActivity.LAYOUT)
+        }, LinearLayout.LayoutParams(0, h, 1f).apply { marginStart = dp(4f) })
         list.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(20f) })
     }
 
-    /** A big tile: [layers] filling it, a dark fade at the foot with [title] and [summary] on it, and a round chevron. */
-    private fun hero(title: String, summary: String, layers: List<View>, onClick: () -> Unit): View {
-        val radius = dp(28f).toFloat()
+    /**
+     * A hero card: [layers] filling it, a dark fade at the foot with [title] and [summary] on it, and [above] (if any)
+     * filling the room between the card's top and the title, so whatever it centres sits in the middle of that.
+     */
+    private fun hero(title: String, summary: String, layers: List<View>, above: View? = null, onClick: () -> Unit): View {
+        val radius = dp(24f).toFloat()
         val f = FrameLayout(this).apply {
             setBackgroundColor(cardColor)
             outlineProvider = object : android.view.ViewOutlineProvider() {
@@ -327,24 +365,27 @@ class SettingsActivity : OneUiPage() {
             setOnClickListener { onClick() }
         }
         for (l in layers) f.addView(l, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val aboveParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.TOP)
+        above?.let { f.addView(it, aboveParams) }
         f.addView(View(this).apply {
             background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.TRANSPARENT, 0x9E000000.toInt()))
-        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(150f), Gravity.BOTTOM))
-        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16f), 0, dp(52f), dp(16f)) }
+        }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(96f), Gravity.BOTTOM))
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14f), 0, dp(10f), dp(14f)) }
         texts.addView(TextView(this).apply {
-            text = title; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            text = title; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
             typeface = Fonts.ui(this@SettingsActivity, 700); letterSpacing = -0.02f
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         })
         texts.addView(TextView(this).apply {
             text = summary; setTextColor(0xD9FFFFFF.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            typeface = Fonts.ui(this@SettingsActivity, 400); setPadding(0, dp(2f), 0, 0)
+            typeface = Fonts.ui(this@SettingsActivity, 400); setPadding(0, dp(1f), 0, 0)
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         })
         f.addView(texts, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
-        f.addView(ImageView(this).apply {
-            setImageDrawable(Chevron(Color.WHITE, dp(12f), d, right = true))
-            scaleType = ImageView.ScaleType.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x52000000) }
-        }, FrameLayout.LayoutParams(dp(34f), dp(34f), Gravity.BOTTOM or Gravity.END).apply { marginEnd = dp(12f); bottomMargin = dp(16f) })
+        // [above] ends where the title starts
+        if (above != null) texts.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            if (aboveParams.bottomMargin != v.height) { aboveParams.bottomMargin = v.height; above.post { above.layoutParams = aboveParams } }
+        }
         return f
     }
 
@@ -435,6 +476,59 @@ class SettingsActivity : OneUiPage() {
         if (requestCode == AppBubbles.REQUEST_NOTIFICATIONS) {
             AppBubbles.onPermissionResult(this, grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED)
             build()
+        }
+    }
+}
+
+/**
+ * The Spaces card's picture (0.360): the space in use in front, up to two others behind it tipped out to the sides,
+ * each a small Home ([thumbs]: the one in use first; a missing picture shows the card's [placeholder]).
+ */
+@android.annotation.SuppressLint("ViewConstructor")
+private class SpacesFan(context: android.content.Context, thumbs: List<Bitmap?>, placeholder: Int, private val d: Float) : FrameLayout(context) {
+    private val cards = thumbs.mapIndexed { i, b ->
+        PreviewCard(context, 9f * d, placeholder).apply {
+            bitmap = b
+            elevation = (if (i == 0) 6f else 3f) * d
+            alpha = if (i == 0) 1f else 0.92f
+        }
+    }
+    private val aspect = context.resources.displayMetrics.let { it.heightPixels / it.widthPixels.toFloat() }
+
+    init {
+        clipChildren = false
+        for (c in cards) addView(c)
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+        val (cw, ch) = cardSize()
+        for (c in cards) c.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY))
+    }
+
+    /** As tall as the room allows (a margin above and below), at most 44 % of the card's width. */
+    private fun cardSize(): Pair<Int, Int> {
+        val pad = 14f * d
+        val ch = ((height.takeIf { it > 0 } ?: measuredHeight) - pad * 2).coerceAtLeast(1f)
+        val cw = minOf(measuredWidth * 0.44f, ch / aspect)
+        return cw.toInt().coerceAtLeast(1) to (cw * aspect).toInt().coerceAtLeast(1)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val w = r - l; val h = b - t
+        for ((i, c) in cards.withIndex()) {
+            val cw = c.measuredWidth; val ch = c.measuredHeight
+            val left = (w - cw) / 2; val top = (h - ch) / 2
+            c.layout(left, top, left + cw, top + ch)
+            c.pivotX = cw / 2f; c.pivotY = ch.toFloat()
+            when (i) {
+                0 -> { c.rotation = 0f; c.translationX = 0f; c.scaleX = 1f; c.scaleY = 1f }
+                else -> {
+                    val side = if (i == 1) -1 else 1
+                    c.rotation = 9f * side; c.translationX = side * cw * 0.34f
+                    c.scaleX = 0.9f; c.scaleY = 0.9f
+                }
+            }
         }
     }
 }

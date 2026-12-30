@@ -30,6 +30,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.oneuiclone.home.icons.SplashLook
 import com.oneuiclone.home.motion.Easing
+import com.oneuiclone.home.motion.SheetMotion
 import com.oneuiclone.home.ui.FestiveOpenArt
 import com.oneuiclone.home.ui.Fonts
 import com.oneuiclone.home.ui.LaunchCard
@@ -59,6 +60,8 @@ class OpeningAnimationActivity : OneUiPage() {
         Style(Prefs.OPEN_POLAROID_FRAME, "Polaroid Frame", "Frames the opening app as a portrait gallery card with corner ticks over blurred wallpaper, then locks edge-to-edge.", null),
         Style(Prefs.OPEN_MERCURY_TETHER, "Mercury Tether", "Pulls away from its grid slot with a thinning liquid bridge that snaps free before springing full screen.", null),
         Style(Prefs.OPEN_FLOATING_SHEET, "Floating Sheet", "Lifts smoothly into a luminous top-lit floating sheet over soft optical bokeh, then seals effortlessly edge-to-edge.", null),
+        Style(Prefs.OPEN_FLOATING_SHEET_MET, "Floating Sheet Met", "A sheet that floats until the app arrives, then grows to full screen together with it. Best with Launchii's live wallpaper.", null),
+        Style(Prefs.OPEN_ANDROID_ALONE, "Android Alone", "The app starts the moment you tap, and Home moves with Android's own opening. Nothing drawn in front.", null),
         Style(Prefs.OPEN_SNOWGLOBE_BLOOM, "Snowglobe Bloom", "A 3D mahogany-and-brass snowglobe cradles the icon, shakes swirling snow over winter bokeh, then melts edge-to-edge.", null),
         Style(Prefs.OPEN_BAUBLE_BLOOM, "Bauble Bloom", "A gold cord drops a crown cap onto the icon, swings it as a Venetian ruby bauble, and pops it in shards and sparkles.", null),
         Style(Prefs.OPEN_SILK_BLOOM, "Silk Bloom", "Three soft colour lobes from the icon diffuse across frosted wallpaper while the icon glides to the middle.", LiveWallpaper.Kind.SILK_BLOOM),
@@ -154,10 +157,12 @@ class OpeningAnimationActivity : OneUiPage() {
             Prefs.OPEN_POLAROID_FRAME -> LaunchCard.Style.POLAROID_FRAME
             Prefs.OPEN_MERCURY_TETHER -> LaunchCard.Style.MERCURY_TETHER
             Prefs.OPEN_FLOATING_SHEET -> LaunchCard.Style.FLOATING_SHEET
+            Prefs.OPEN_FLOATING_SHEET_MET -> LaunchCard.Style.FLOATING_SHEET_MET
             Prefs.OPEN_SNOWGLOBE_BLOOM -> LaunchCard.Style.SNOWGLOBE_BLOOM
             Prefs.OPEN_BAUBLE_BLOOM -> LaunchCard.Style.BAUBLE_BLOOM
             else -> null
         }
+        player.alone = s.key == Prefs.OPEN_ANDROID_ALONE
         if (play) player.restart()
     }
 
@@ -191,9 +196,9 @@ class OpeningAnimationActivity : OneUiPage() {
             minLines = 2
         }
         list.addView(what)
-        // the chips: 9 any-wallpaper styles (3 + 2 + 2 + 2), then 7 live wallpaper styles (3 + 4) so longer names never clip
+        // the chips: 11 any-wallpaper styles (3 + 2 + 2 + 2 + 2), then 7 live wallpaper styles (3 + 4) so longer names never clip
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(8f), 0, dp(8f), 0) }
-        val rows = listOf(styles.subList(0, 3), styles.subList(3, 5), styles.subList(5, 7), styles.subList(7, 9), styles.subList(9, 12), styles.subList(12, styles.size))
+        val rows = listOf(styles.subList(0, 3), styles.subList(3, 5), styles.subList(5, 7), styles.subList(7, 9), styles.subList(9, 11), styles.subList(11, 14), styles.subList(14, styles.size))
         rows.forEach { rowStyles ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             rowStyles.forEach { s ->
@@ -241,7 +246,7 @@ class OpeningAnimationActivity : OneUiPage() {
             }
         }
         card {
-            toggle("Logo on splash screen", "Keep the app's logo centered while opening. Turn off to fade the logo out before the card fills the screen.",
+            toggle("Logo on splash screen", "Keep the app's logo centered while opening. Turn off to fade the logo out before the card fills the screen. Floating Sheet Met always keeps it until the app shows.",
                 prefs.splashLogo) {
                 prefs.splashLogo = it
                 player.showSplashLogo = it
@@ -345,6 +350,9 @@ class OpeningAnimationActivity : OneUiPage() {
         val painter = OpenEffectPainter(context.resources.displayMetrics.density)
         var style: LiveWallpaper.Kind? = null
         var cardStyle: LaunchCard.Style? = null
+        /** Android Alone: no card; Home and the wallpaper move with the app's window. */
+        var alone = false
+        private val sheet = SheetMotion.Pose()
         var showSplashLogo = false
         private var scene: StylePreview.OpenScene? = null
         private var wall: Bitmap? = null
@@ -392,18 +400,30 @@ class OpeningAnimationActivity : OneUiPage() {
                 s.iconRect.width(), TAP_MS, splash).also {
                 if (k == LiveWallpaper.Kind.SHUTTER || k == LiveWallpaper.Kind.SILK_BLOOM) { it.splashIcon = s.icon; it.splashIconAt = TAP_MS }
             }
+            // Floating Sheet Met: the wallpaper softens as Launchii's live wallpaper does it
+            if (cardStyle == LaunchCard.Style.FLOATING_SHEET_MET) effect = LiveWallpaper.OpenEffect(LiveWallpaper.Kind.SHEET, s.icon,
+                s.iconRect.centerX(), s.iconRect.centerY(), s.iconRect.width(), TAP_MS, splash).also { it.arrival = com.oneuiclone.home.motion.AppArrival(TAP_MS, false) }
             postInvalidateOnAnimation()
+        }
+
+        /** Android's window: when it starts to show for the two openings that follow it (as measured on a Pixel), else never. */
+        private fun arrivesAt() = when {
+            cardStyle == LaunchCard.Style.FLOATING_SHEET_MET -> 190f
+            alone -> 45f
+            else -> -1f
         }
 
         /** When the app has covered the screen, in ms after the tap. */
         private fun appAt() = when {
             style != null -> 1050f
+            arrivesAt() >= 0f -> arrivesAt() + SheetMotion.WINDOW_MS
             cardStyle == LaunchCard.Style.ZOOM_IN -> 460f
             cardStyle == LaunchCard.Style.GLASS_UNFOLD -> 370f
             cardStyle == LaunchCard.Style.MAGNETIC_SHELF -> 390f
             cardStyle == LaunchCard.Style.POLAROID_FRAME -> 420f
             cardStyle == LaunchCard.Style.MERCURY_TETHER -> 400f
             cardStyle == LaunchCard.Style.FLOATING_SHEET -> 380f
+            cardStyle == LaunchCard.Style.FLOATING_SHEET_MET -> 465f
             cardStyle == LaunchCard.Style.SNOWGLOBE_BLOOM -> 500f
             cardStyle == LaunchCard.Style.BAUBLE_BLOOM -> 500f
             else -> 230f
@@ -442,7 +462,8 @@ class OpeningAnimationActivity : OneUiPage() {
                     LaunchCard.Style.BAUBLE_BLOOM -> 0.055f
                     else -> 0.06f
                 }
-                val z = if (e == null && maxZ > 0f && m > 0f) 1f + maxZ * Easing.CUBIC_OUT.getInterpolation(((if (back > 0f) RETURN_MS - back else m) / 280f).coerceIn(0f, 1f)) else 1f
+                val z = if (alone && back <= 0f) 1f + maxZ * SheetMotion.windowCurve((m - arrivesAt()) / SheetMotion.WINDOW_MS)
+                    else if ((e == null || back > 0f) && maxZ > 0f && m > 0f) 1f + maxZ * Easing.CUBIC_OUT.getInterpolation(((if (back > 0f) RETURN_MS - back else m) / 280f).coerceIn(0f, 1f)) else 1f
                 wallMatrix.postScale(base * z, base * z, W / 2f, H / 2f)
                 c.drawBitmap(wallBmp, wallMatrix, bmp)
             }
@@ -453,6 +474,8 @@ class OpeningAnimationActivity : OneUiPage() {
                 val (to, ms, delay, fade) = homeMotion()
                 val p = Easing.STANDARD.getInterpolation((m / ms).coerceIn(0f, 1f))
                 scale = 1f + (to - 1f) * p
+                if (alone) scale = 1f + 0.10f * SheetMotion.windowCurve((m - arrivesAt()) / SheetMotion.WINDOW_MS)
+                if (cs == LaunchCard.Style.FLOATING_SHEET_MET) scale = 1f - 0.08f * SheetMotion.smooth(m / 170f)
                 if (cs == LaunchCard.Style.MAGNETIC_SHELF) liftY = -H * 0.05f * p
                 if (fade > 0f) alpha = 1f - ((m - delay) / fade).coerceIn(0f, 1f)
             }
@@ -753,6 +776,25 @@ class OpeningAnimationActivity : OneUiPage() {
                             bmp.alpha = 255
                         }
                     }
+                    LaunchCard.Style.FLOATING_SHEET_MET -> {
+                        val p = SheetMotion.pose(sheet, m, m - arrivesAt(), false)
+                        val u = p.rise
+                        val mx = W * (1f - p.scale) / 2f; val my = H * (1f - p.scale) / 2f
+                        rect.set(ir.left + (mx - ir.left) * u, ir.top + (my - ir.top) * u, ir.right + (W - mx - ir.right) * u, ir.bottom + (H - my - ir.bottom) * u)
+                        val dens = resources.displayMetrics.density
+                        val r = (ir.width() * 0.3f * (1f - p.corner) + SheetMotion.CORNER_DP * dens * p.corner) * p.round
+                        fill.color = splash
+                        if (p.shadow > 0.01f) fill.setShadowLayer(LaunchCard.SHEET_SHADOW_DP * dens, 0f, LaunchCard.SHEET_SHADOW_DROP_DP * dens,
+                            Color.argb((LaunchCard.SHEET_SHADOW * p.shadow * 255).toInt(), 0, 0, 0))
+                        c.drawRoundRect(rect, r, r, fill)
+                        fill.clearShadowLayer()
+                        if (p.logo > 0.01f) {
+                            val sz = ir.width() + (160f * dens * p.scale - ir.width()) * u
+                            bmp.alpha = (p.logo * 255).toInt()
+                            c.drawBitmap(s.icon, null, RectF(rect.centerX() - sz / 2f, rect.centerY() - sz / 2f, rect.centerX() + sz / 2f, rect.centerY() + sz / 2f), bmp)
+                            bmp.alpha = 255
+                        }
+                    }
                     LaunchCard.Style.SNOWGLOBE_BLOOM, LaunchCard.Style.BAUBLE_BLOOM -> {
                         val previewDrawer = object : FestiveOpenArt.CardDrawer {
                             override fun recordPose(bounds: RectF, radius: Float, dimFrac: Float) {}
@@ -784,11 +826,14 @@ class OpeningAnimationActivity : OneUiPage() {
             // ---- the app: its splash, faded in as Android shows a launched app, out again on the way back ----
             val appIn = ((m - app) / 120f).coerceIn(0f, 1f)
             val appOut = if (back > 0f) 1f - (back / (RETURN_MS * 0.6f)).coerceIn(0f, 1f) else 1f
-            val appAlpha = if (cs != null && m >= app) appOut else appIn * appOut
+            val window = if (arrivesAt() >= 0f && m < app) m - arrivesAt() else -1f        // Android's window, still opening
+            val appAlpha = if (window >= 0f) SheetMotion.windowAlpha(window) else if ((cs != null || alone) && m >= app) appOut else appIn * appOut
             if (appAlpha > 0.01f) {
                 c.saveLayerAlpha(0f, 0f, W, H, (appAlpha * 255).toInt())
+                if (window >= 0f) { val z = SheetMotion.windowScale(window); c.scale(z, z, W / 2f, H / 2f) }
+                c.clipRect(0f, 0f, W, H)
                 c.drawColor(splash)
-                if (showSplashLogo || cs == null) {
+                if (showSplashLogo || (cs == null && !alone)) {
                     val size = W * 0.3f
                     c.drawBitmap(s.icon, null, RectF(W / 2f - size / 2f, H / 2f - size / 2f, W / 2f + size / 2f, H / 2f + size / 2f), bmp)
                 }
@@ -813,12 +858,13 @@ class OpeningAnimationActivity : OneUiPage() {
             LiveWallpaper.Kind.SCAN -> Motion(0.96f, 300f, 80f, 220f)
             LiveWallpaper.Kind.MIST -> Motion(0.95f, 320f, 100f, 220f)
             LiveWallpaper.Kind.SILK_BLOOM -> Motion(0.92f, 240f, 20f, 200f)
+            LiveWallpaper.Kind.SHEET -> Motion(0.92f, 170f, 0f, 0f)            // a card, drawn below
             null -> when (cardStyle) {
                 LaunchCard.Style.GLASS_UNFOLD -> Motion(0.89f, 400f, 0f, 0f)
                 LaunchCard.Style.MAGNETIC_SHELF -> Motion(0.90f, 390f, 0f, 0f)
                 LaunchCard.Style.POLAROID_FRAME -> Motion(0.94f, 420f, 0f, 160f)
                 LaunchCard.Style.MERCURY_TETHER -> Motion(0.94f, 400f, 0f, 0f)
-                LaunchCard.Style.FLOATING_SHEET -> Motion(0.92f, 380f, 0f, 0f)
+                LaunchCard.Style.FLOATING_SHEET, LaunchCard.Style.FLOATING_SHEET_MET -> Motion(0.92f, 380f, 0f, 0f)
                 LaunchCard.Style.SNOWGLOBE_BLOOM -> Motion(0.90f, 500f, 0f, 0f)
                 LaunchCard.Style.BAUBLE_BLOOM -> Motion(0.90f, 500f, 0f, 0f)
                 LaunchCard.Style.ZOOM_IN -> Motion(0.92f, 460f, 0f, 0f)

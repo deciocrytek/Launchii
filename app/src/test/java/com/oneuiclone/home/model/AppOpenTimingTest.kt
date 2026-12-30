@@ -53,4 +53,17 @@ class AppOpenTimingTest {
         assertEquals(AppOpenTiming.MAX_SAMPLES, samples.size)
         assertEquals(220, AppOpenTiming.medianOf(samples))
     }
+
+    @Test
+    fun arrivalLeadPutsTheAppAfterTheRisenSheet() {
+        assertEquals(120L, AppOpenTiming.arrivalLead(IntArray(0)))
+        // one slow open says little: the next came 112 ms quicker on the emulator (166, then 54)
+        assertEquals(120L, AppOpenTiming.arrivalLead(intArrayOf(166)))
+        assertEquals(120L, AppOpenTiming.arrivalLead(intArrayOf(400, 260)))
+        assertEquals(96L, AppOpenTiming.arrivalLead(intArrayOf(166, 54, 74)))
+        // slow starts among them must not let the next quick one beat the sheet
+        assertEquals(110L, AppOpenTiming.arrivalLead(intArrayOf(400, 40, 380)))
+        assertEquals(0L, AppOpenTiming.arrivalLead(intArrayOf(400, 260, 300)))
+        assertEquals(AppOpenTiming.ARRIVAL_MAX_LEAD_MS, AppOpenTiming.arrivalLead(intArrayOf(0)))
+    }
 }

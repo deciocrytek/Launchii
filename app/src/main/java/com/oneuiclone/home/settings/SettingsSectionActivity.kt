@@ -1,5 +1,7 @@
 package com.oneuiclone.home.settings
 
+import com.oneuiclone.home.ui.CONTACTS_SUMMARY
+import com.oneuiclone.home.ui.onlineSearch
 import android.app.AlertDialog
 import android.content.ComponentName
 import android.content.Context
@@ -17,14 +19,12 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import com.oneuiclone.home.AppBubbles
-import com.oneuiclone.home.AppUpdate
 import com.oneuiclone.home.BadgeService
 import com.oneuiclone.home.R
 import com.oneuiclone.home.WallpaperActivity
@@ -38,11 +38,16 @@ import com.oneuiclone.home.ui.FolderIconView
  * are the old Settings page's, moved here (Motion is [OpeningAnimationActivity], Wallpaper [WallpaperStyleActivity] and
  * Icons [IconThemeActivity]). Rebuilt on every resume, at the same scroll position.
  */
-class SettingsSectionActivity : OneUiPage() {
+class SettingsSectionActivity : EditionSettingsPage() {
 
     companion object {
         const val EXTRA_SECTION = "app.launchii.settings.SECTION"
+        /** Layout: open the New layout sheet at once (the Layouts widgets' New). */
+        const val EXTRA_NEW_LAYOUT = "app.launchii.settings.NEW_LAYOUT"
+        /** Spaces (named Layout before 0.360): the deck of Homes and each one's options and icons. */
         const val LAYOUT = "layout"
+        /** Home & Apps (0.360): the Apps screen grid, Left page and the Home and Apps screen switches that were under the deck. */
+        const val HOME_APPS = "home_apps"
         const val GESTURES = "gestures"
         const val SEARCH = "search"
         const val FOLDERS = "folders"
@@ -51,12 +56,17 @@ class SettingsSectionActivity : OneUiPage() {
         const val BACKUP = "backup"
         const val ABOUT = "about"
         private const val REQUEST_PHOTO = 61
+        private const val REQUEST_COPY_BIND = 62
+        private const val REQUEST_COPY_CONFIGURE = 63
+        /** [deckFocusId] when the deck's New card is in the middle. */
+        private const val NEW_CARD = -100
 
         fun intent(context: Context, section: String): Intent =
             Intent(context, SettingsSectionActivity::class.java).putExtra(EXTRA_SECTION, section)
 
         fun title(context: Context, section: String) = when (section) {
-            LAYOUT -> "Layout"
+            LAYOUT -> "Spaces"
+            HOME_APPS -> "Home & Apps"
             GESTURES -> "Gestures"
             SEARCH -> "Search"
             FOLDERS -> "Folders & widgets"
@@ -77,36 +87,14 @@ class SettingsSectionActivity : OneUiPage() {
         )
     }
 
-    private val section get() = intent.getStringExtra(EXTRA_SECTION) ?: ABOUT
+    override val section get() = intent.getStringExtra(EXTRA_SECTION) ?: ABOUT
     private val appName get() = getString(R.string.app_name)
-    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val companionListener: () -> Unit = { if (section == GESTURES) build() }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        AppUpdate.init(this)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        if (section == ABOUT) AppUpdate.onResumed(this)
-        if (section == GESTURES) {
-            com.oneuiclone.home.leftpage.CompanionInstaller.onResumed(this)
-            com.oneuiclone.home.leftpage.CompanionInstaller.addListener(companionListener)
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        com.oneuiclone.home.leftpage.CompanionInstaller.removeListener(companionListener)
-        handler.removeCallbacksAndMessages(null)
-    }
-
     override fun build() {
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12f), 0, dp(12f), dp(24f)) }
         appBar(title(this, section))
         when (section) {
             LAYOUT -> layoutPage()
+            HOME_APPS -> homeAppsPage()
             GESTURES -> gesturesPage()
             SEARCH -> searchPage()
             FOLDERS -> foldersPage()
@@ -124,18 +112,6 @@ class SettingsSectionActivity : OneUiPage() {
     /** Starts [intent], else [fallback], quietly if neither opens. */
     private fun tryStart(intent: Intent, fallback: Intent? = null) {
         try { startActivity(intent) } catch (_: Exception) { fallback?.let { try { startActivity(it) } catch (_: Exception) {} } }
-    }
-
-    /** A tick in the accent, for a status row that's done. */
-    private fun tick() = ImageView(this).apply {
-        setImageDrawable(GlyphDrawable(Glyphs.CHECK, primary, dp(24f)))
-        layoutParams = LinearLayout.LayoutParams(dp(28f), dp(28f)).apply { marginStart = dp(12f) }
-    }
-
-    /** A status row: a tick when [ok], else an Allow pill that runs [fix]; tapping the row runs [onTap] (or [fix]). */
-    private fun statusRow(title: String, summary: String, ok: Boolean, action: String = "Allow", fix: () -> Unit, onTap: (() -> Unit)? = null): LinearLayout {
-        val trailing = if (ok) tick() else pill(action, ghost = true)
-        return withIcon(row(title, summary, sub, trailing, if (ok) onTap else { { fix() } }), if (ok) Glyphs.CHECK else Glyphs.INFO)
     }
 
     // ---------------------------------------------------------------- Layout
@@ -168,21 +144,484 @@ class SettingsSectionActivity : OneUiPage() {
         }
     }
 
+    // ---------------------------------------------------------------- Layout (0.352: layouts deck)
+
+    /** The deck's middle card, kept across rebuilds (an option changed, the page resumed). */
+    private var deckFocusId: Int? = null
+    private var deck: LayoutDeckView? = null
+    private var deckLabels: LinearLayout? = null
+    private var layoutOptions: LinearLayout? = null
+    private var newSheet: NewLayoutSheet? = null
+    /** A copied space's widgets still to bind (when Launchii must ask) or set up, one at a time, and the space. */
+    private val widgetCopies = ArrayDeque<com.oneuiclone.home.model.Layouts.WidgetCopy>()
+    private var widgetCopiesLayout = 0
+    private var widgetCopyAsked: com.oneuiclone.home.model.Layouts.WidgetCopy? = null
+
+    private fun layoutThumb(id: Int): android.graphics.Bitmap? = try {
+        com.oneuiclone.home.model.Layouts.thumbFile(this, id).takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+    } catch (_: Exception) { null }
+
     private fun layoutPage() {
-        gridTiles("Home screen grid", prefs.homeCols, prefs.homeRows) { (c, r) -> prefs.homeCols = c; prefs.homeRows = r }
+        val L = com.oneuiclone.home.model.Layouts
+        val layouts = L.list(this)
+        val active = L.activeId(this)
+        val focusIndex = layouts.indexOfFirst { it.id == (deckFocusId ?: active) }.let { i ->
+            if (i >= 0) i else if (deckFocusId == NEW_CARD && layouts.size < L.MAX) layouts.size else layouts.indexOfFirst { it.id == active }.coerceAtLeast(0)
+        }
+        deckFocusId = layouts.getOrNull(focusIndex)?.id ?: NEW_CARD
+
+        // the deck, its name and In use / Use this layout, the slot dots
+        val deckCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(primarySoft, cardColor)).apply { cornerRadius = 26f * d }
+            setPadding(0, dp(14f), 0, dp(16f))
+            clipChildren = false
+        }
+        val cards = layouts.mapIndexed { i, l -> LayoutDeckView.Card(layoutThumb(l.id), l.symbol, L.accentAt(i), l.id == active) } +
+            (if (layouts.size < L.MAX) listOf(LayoutDeckView.Card(null, "home", 0, active = false, isNew = true)) else emptyList())
+        val dv = LayoutDeckView(this, cards, focusIndex, primary, night,
+            onFocus = { i -> deckFocusId = layouts.getOrNull(i)?.id ?: NEW_CARD; fillDeckLabels(); fillLayoutOptions(animate = true) },
+            onTapFocused = { i ->
+                val l = layouts.getOrNull(i)
+                when {
+                    l == null -> showNewLayoutSheet()
+                    l.id != L.activeId(this) -> useLayout(l.id)
+                    else -> showRenameSheet(l)
+                }
+            })
+        deck = dv
+        deckCard.addView(dv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+        deckLabels = labels
+        deckCard.addView(labels, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(10f) })
+        list.addView(deckCard, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16f) })
+        register("Spaces", deckCard)
+        fillDeckLabels()
+
+        // the middle card's options
+        val opts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layoutOptions = opts
+        list.addView(opts, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        fillLayoutOptions(animate = false)
+        card { withIcon(linkRow("Home & Apps", homeAppsSummary) { open(HOME_APPS) }, Glyphs.APPS) }
+
+        if (intent.getBooleanExtra(EXTRA_NEW_LAYOUT, false)) {
+            intent.removeExtra(EXTRA_NEW_LAYOUT)
+            if (layouts.size < L.MAX) list.postDelayed({ if (!isDestroyed) showNewLayoutSheet() }, 250)
+        }
+    }
+
+    /** Phone sketch for Apps screen scroll direction: vertical list + rail, or horizontal pages + dots. */
+    private fun drawAppsScroll(c: Canvas, w: Float, h: Float, horizontal: Boolean, on: Boolean) {
+        val ink = if (on) primary else sub
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.6f * d; color = ink
+            strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        }
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = ink }
+        val inset = stroke.strokeWidth
+        val phoneL = w * 0.14f; val phoneR = w - phoneL
+        val phoneT = inset; val phoneB = h - inset
+        val phoneW = phoneR - phoneL; val phoneH = phoneB - phoneT
+        c.drawRoundRect(RectF(phoneL, phoneT, phoneR, phoneB), 10f * d, 10f * d, stroke)
+
+        // 3×3 app grid in the upper half of the phone
+        fill.alpha = if (on) 145 else 115
+        val gx0 = phoneL + phoneW * 0.14f
+        val gy0 = phoneT + phoneH * 0.13f
+        val cols = 3; val rows = 3
+        val gridW = phoneW * (if (horizontal) 0.72f else 0.66f)
+        val gridH = phoneH * 0.38f
+        val cw = gridW / cols; val ch = gridH / rows
+        val s = minOf(cw, ch) * 0.64f
+        for (r in 0 until rows) for (col in 0 until cols) {
+            val cx = gx0 + cw * (col + 0.5f); val cy = gy0 + ch * (r + 0.5f)
+            c.drawRoundRect(RectF(cx - s / 2, cy - s / 2, cx + s / 2, cy + s / 2), s * 0.30f, s * 0.30f, fill)
+        }
+
+        // Bottom search pill + ⋮ dot
+        fill.alpha = if (on) 58 else 48
+        val barT = phoneB - phoneH * 0.16f; val barB = phoneB - phoneH * 0.08f
+        val barH = barB - barT
+        c.drawRoundRect(RectF(phoneL + phoneW * 0.14f, barT, phoneR - phoneW * 0.28f, barB), barH / 2f, barH / 2f, fill)
+        c.drawCircle(phoneR - phoneW * 0.18f, (barT + barB) / 2f, barH / 2f, fill)
+
+        val arrow = Paint(stroke).apply { strokeWidth = 1.9f * d }
+        if (!horizontal) {
+            // Subtle letter rail strip along the right edge
+            fill.alpha = if (on) 150 else 120
+            val rx = phoneR - phoneW * 0.11f
+            c.drawRoundRect(RectF(rx - 1.1f * d, phoneT + phoneH * 0.32f, rx + 1.1f * d, phoneT + phoneH * 0.72f), 1.1f * d, 1.1f * d, fill)
+            // Vertical up/down arrow
+            val ax = phoneL + phoneW * 0.48f
+            val ay1 = phoneT + phoneH * 0.55f; val ay2 = phoneT + phoneH * 0.77f
+            val head = 4.2f * d
+            c.drawLine(ax, ay1, ax, ay2, arrow)
+            c.drawLine(ax - head, ay1 + head, ax, ay1, arrow)
+            c.drawLine(ax + head, ay1 + head, ax, ay1, arrow)
+            c.drawLine(ax - head, ay2 - head, ax, ay2, arrow)
+            c.drawLine(ax + head, ay2 - head, ax, ay2, arrow)
+        } else {
+            // Horizontal left/right swipe arrow
+            val ay = phoneT + phoneH * 0.62f
+            val ax1 = phoneL + phoneW * 0.25f; val ax2 = phoneR - phoneW * 0.25f
+            val head = 4.2f * d
+            c.drawLine(ax1, ay, ax2, ay, arrow)
+            c.drawLine(ax1 + head, ay - head, ax1, ay, arrow)
+            c.drawLine(ax1 + head, ay + head, ax1, ay, arrow)
+            c.drawLine(ax2 - head, ay - head, ax2, ay, arrow)
+            c.drawLine(ax2 - head, ay + head, ax2, ay, arrow)
+            // Three page indicator dots above the search pill
+            val dotY = phoneT + phoneH * 0.75f
+            val dotR = 2.0f * d
+            val cx = (phoneL + phoneR) / 2f
+            val gap = 6.0f * d
+            for (i in -1..1) {
+                fill.alpha = if (i == -1) (if (on) 255 else 200) else (if (on) 95 else 75)
+                c.drawCircle(cx + i * gap, dotY, dotR, fill)
+            }
+        }
+    }
+
+    /** Home & Apps: what was under the deck before Spaces got a card of their own (0.360). */
+    private fun homeAppsPage() {
         gridTiles("Apps screen grid", prefs.appsCols, prefs.appsRows) { (c, r) -> prefs.appsCols = c; prefs.appsRows = r }
+        leftPageCard()
+        groupHeader("Apps screen", if (prefs.appsHorizontal) "Horizontal pages" else "Vertical list")
+        card {
+            val header = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(24f), dp(14f), dp(20f), dp(2f))
+            }
+            header.addView(TextView(this).apply {
+                text = "Scroll direction"
+                setTextColor(this@SettingsSectionActivity.text); setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+                typeface = Fonts.ui(this@SettingsSectionActivity, 400)
+            })
+            header.addView(TextView(this).apply {
+                text = "Swipe sideways between alphabetical pages, keeping the bottom search bar."
+                setTextColor(sub); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Fonts.ui(this@SettingsSectionActivity, 400)
+                setPadding(0, dp(2f), 0, 0)
+            })
+            current?.addView(header)
+            register("Scroll direction", header)
+            pictureTiles(
+                listOf("Vertical list", "Horizontal pages"),
+                if (prefs.appsHorizontal) 1 else 0,
+                68f,
+                92f,
+                draw = { i, c, w, h, on -> drawAppsScroll(c, w, h, horizontal = i == 1, on = on) },
+            ) { i ->
+                prefs.appsHorizontal = i == 1
+                build()
+            }
+            val railEnabled = !prefs.appsHorizontal
+            val railRow = toggle(
+                "Letter rail",
+                if (railEnabled) "Slide along the letters at the lower right of the Apps screen to jump to apps."
+                else "Only used with Vertical list scrolling.",
+                prefs.appsLetterRail && railEnabled,
+            ) { prefs.appsLetterRail = it }
+            if (!railEnabled) {
+                railRow.alpha = 0.42f
+                railRow.isEnabled = false
+                railRow.isClickable = false
+                for (i in 0 until railRow.childCount) railRow.getChildAt(i).isEnabled = false
+            }
+        }
         groupHeader("Home screen")
         card {
-            linkRow("Left page", leftPageName(prefs.leftPage)) { open(GESTURES, "Left page") }
-            toggle("Hide search bar and page indicators", "Remove the Search button and page dots from the Home screen.", prefs.hideSearchRow) { prefs.hideSearchRow = it }
             toggle("Add new apps to Home screen", null, prefs.addNewApps) { prefs.addNewApps = it }
             toggle("Lock Home screen layout", "Prevent items on the Home screen from being removed or repositioned.", prefs.lockLayout) { prefs.lockLayout = it }
         }
-        groupHeader("Apps screen")
-        card {
-            toggle("Letter rail", "Slide along the letters at the lower right of the Apps screen to jump to apps.", prefs.appsLetterRail) { prefs.appsLetterRail = it }
-        }
         card { withIcon(linkRow("Restore an earlier layout", "In Backup & advanced") { open(BACKUP, "Restore Home screen layout") }, Glyphs.RESTORE) }
+    }
+
+    /** Under the deck: the middle card's name (tap: rename), In use or Use this layout, and a dot per slot. */
+    private fun fillDeckLabels() {
+        val box = deckLabels ?: return
+        val L = com.oneuiclone.home.model.Layouts
+        val layouts = L.list(this)
+        val active = L.activeId(this)
+        val l = layouts.firstOrNull { it.id == deckFocusId }
+        box.removeAllViews()
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        row.addView(TextView(this).apply {
+            text = l?.name ?: "New space"
+            setTextColor(this@SettingsSectionActivity.text); setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
+            typeface = Fonts.ui(this@SettingsSectionActivity, 620)
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+            if (l != null) {
+                setCompoundDrawablesRelative(null, null, GlyphDrawable("M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z", sub, dp(16f)).apply { setBounds(0, 0, dp(16f), dp(16f)) }, null)
+                compoundDrawablePadding = dp(6f)
+                setOnClickListener { showRenameSheet(l) }
+            }
+        })
+        val pill = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); typeface = Fonts.ui(this@SettingsSectionActivity, 650)
+            gravity = Gravity.CENTER
+            setPadding(dp(12f), 0, dp(12f), 0)
+            when {
+                l == null -> { text = "Create"; setTextColor(onPrimary); background = GradientDrawable().apply { cornerRadius = dp(15f).toFloat(); setColor(primary) }; setOnClickListener { showNewLayoutSheet() } }
+                l.id == active -> {
+                    text = "In use"; setTextColor(primary); background = GradientDrawable().apply { cornerRadius = dp(15f).toFloat(); setColor(primarySoft) }
+                    setCompoundDrawablesRelative(GlyphDrawable(Glyphs.CHECK, primary, dp(14f)).apply { setBounds(0, 0, dp(14f), dp(14f)) }, null, null, null)
+                    compoundDrawablePadding = dp(4f)
+                }
+                else -> { text = "Use this space"; setTextColor(onPrimary); background = GradientDrawable().apply { cornerRadius = dp(15f).toFloat(); setColor(primary) }; setOnClickListener { useLayout(l.id) } }
+            }
+        }
+        row.addView(pill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30f)).apply { marginStart = dp(10f) })
+        box.addView(row)
+        box.addView(TextView(this).apply {
+            text = when {
+                l == null -> "Starts as an empty page you build yourself"
+                l.id == active -> "Swipe for your other spaces · tap the name to rename"
+                else -> L.describe(this@SettingsSectionActivity, l.id)
+            }
+            setTextColor(sub); setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); typeface = Fonts.ui(this@SettingsSectionActivity, 400)
+            gravity = Gravity.CENTER
+            setPadding(dp(20f), dp(4f), dp(20f), 0)
+        })
+        // a dot per slot: the middle card's long, free slots dashed
+        val dots = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        val focusIndex = layouts.indexOfFirst { it.id == deckFocusId }.let { if (it < 0) layouts.size else it }
+        for (i in 0 until L.MAX) {
+            val made = i < layouts.size
+            val on = i == focusIndex
+            dots.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(4f).toFloat()
+                    if (made) setColor(if (on) primary else (sub and 0x00FFFFFF) or 0x80000000.toInt())
+                    else { setColor(android.graphics.Color.TRANSPARENT); setStroke(maxOf(1, dp(1.2f)), if (on) primary else sub) }
+                }
+            }, LinearLayout.LayoutParams(if (on && made) dp(20f) else dp(8f), dp(8f)).apply { marginStart = dp(3f); marginEnd = dp(3f) })
+        }
+        box.addView(dots, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12f) })
+    }
+
+    /**
+     * The middle card's options (mockup 5E's rows): Grid (− 4×6 +), Hide dock, Hide search bar and page dots, Allow
+     * subdivisions, and Delete. Each layout keeps its own; the one in use changes Home when you go back to it.
+     */
+    private fun fillLayoutOptions(animate: Boolean) {
+        val box = layoutOptions ?: return
+        val L = com.oneuiclone.home.model.Layouts
+        val layouts = L.list(this)
+        val l = layouts.firstOrNull { it.id == deckFocusId }
+        box.removeAllViews()
+        val keep = list
+        list = box
+        try {
+            if (l == null) {
+                groupHeader("New space")
+                card {
+                    row("Start a new space", "Up to ${L.MAX}: each has its own pages, apps, widgets, grid, dock and icons.", sub, null, { showNewLayoutSheet() }, 500)
+                }
+            } else {
+                // this space's own icons (0.360): the one in use is changed on the Icons page; another is used first
+                val inUse = l.id == L.activeId(this)
+                groupHeader("Look · ${l.name}")
+                card {
+                    val summary = (if (inUse) null else IconThemeActivity.spaceSummary(this, l.icons))
+                        ?: "${IconThemeActivity.activeName(this, prefs)} · ${com.oneuiclone.home.icons.IconShape.name(prefs.iconShape)} · size ${prefs.iconScale}%"
+                    val iconsRow = withIcon(linkRow("Icons", if (inUse) summary else "$summary · tap to use ${l.name} and change them") {
+                        if (!inUse) useLayout(l.id)
+                        startActivity(Intent(this, IconThemeActivity::class.java))
+                    }, Glyphs.SHAPES)
+                    register("Icons for this space", iconsRow)
+                    // Own wallpaper (0.362): the space keeps its own wallpaper and Recent wallpapers
+                    fun wallSummary(on: Boolean) = when {
+                        !on -> "Shares the wallpaper of spaces without their own"
+                        inUse -> "Set a wallpaper now and it stays with ${l.name}, with its own recent wallpapers"
+                        else -> "${l.name} shows its own wallpaper. Use it and set one to change it"
+                    }
+                    lateinit var wallRow: LinearLayout
+                    wallRow = withIcon(toggle("Own wallpaper", wallSummary(l.ownWallpaper), l.ownWallpaper) { v ->
+                        L.update(this, l.id) { it.ownWallpaper = v }
+                        // (withIcon put the glyph first: the texts are the second child)
+                        ((wallRow.getChildAt(1) as? LinearLayout)?.getChildAt(1) as? TextView)?.text = wallSummary(v)
+                    }, Glyphs.IMAGE)
+                    register("Own wallpaper", wallRow)
+                }
+                groupHeader("Space options · ${l.name}", if (l.id == L.activeId(this)) "In use" else null)
+                card {
+                    val gridSummary = TextView(this)
+                    lateinit var dockRow: LinearLayout
+                    lateinit var searchRow: LinearLayout
+                    lateinit var halvesRow: LinearLayout
+                    fun summaries() {
+                        val cur = L.get(this, l.id) ?: return
+                        val extra = L.extraRows(cur.hideDock, cur.hideSearch)
+                        gridSummary.text = "${cur.cols}×${cur.rows + extra} on Home" +
+                            (if (cur.halves) " · ${cur.cols * 2}×${(cur.rows + extra) * 2} half spaces" else "")
+                        summaryOf(dockRow)?.text = if (cur.hideDock) "The dock's row holds apps: ${cur.cols}×${cur.rows} → ${cur.cols}×${cur.rows + 1}"
+                            else "Give the dock's row to apps and widgets"
+                        summaryOf(searchRow)?.text = if (cur.hideSearch) "Hidden" + (if (cur.hideDock) " · with the dock hidden too, one more row" else "")
+                            else "Remove the Search button and page dots" + (if (cur.hideDock) " (one more row)" else "")
+                        summaryOf(halvesRow)?.text = if (cur.halves) "Apps and widgets can sit half a space over. Same size."
+                            else "Move apps and widgets by half spaces, at the same size"
+                    }
+                    val stepper = gridStepper(l.cols, l.rows) { c, r -> L.update(this, l.id) { it.cols = c; it.rows = r }; summaries() }
+                    val gridRow = row("Grid", null, sub, stepper, null)
+                    (gridRow.getChildAt(0) as LinearLayout).addView(gridSummary.apply {
+                        setTextColor(sub); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f); typeface = Fonts.ui(this@SettingsSectionActivity, 400); setPadding(0, dp(2f), 0, 0)
+                    })
+                    register("Grid", gridRow)
+                    dockRow = toggle("Hide dock", "", l.hideDock) { v -> L.update(this, l.id) { it.hideDock = v }; summaries() }
+                    searchRow = toggle("Hide search bar and page dots", "", l.hideSearch) { v -> L.update(this, l.id) { it.hideSearch = v }; summaries() }
+                    halvesRow = toggle("Allow subdivisions", "", l.halves) { v -> L.update(this, l.id) { it.halves = v }; summaries() }
+                    summaries()
+                    if (layouts.size > 1) {
+                        val del = row("Delete space", null, sub, null, { confirmDeleteLayout(l) })
+                        ((del.getChildAt(0) as LinearLayout).getChildAt(0) as TextView).setTextColor(0xFFE5484D.toInt())
+                    }
+                }
+            }
+        } finally { list = keep }
+        if (animate) {
+            box.alpha = 0f; box.translationY = dp(6f).toFloat()
+            box.animate().alpha(1f).translationY(0f).setDuration(200).setInterpolator(com.oneuiclone.home.motion.Easing.STANDARD).start()
+        }
+    }
+
+    private fun summaryOf(row: LinearLayout): TextView? = ((row.getChildAt(0) as? LinearLayout)?.getChildAt(1)) as? TextView
+
+    /** − 4×6 +: steps through the grids Settings offers. */
+    private fun gridStepper(cols: Int, rows: Int, onPick: (Int, Int) -> Unit): View {
+        var i = grids.indexOf(cols to rows).let { if (it < 0) 1 else it }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply { cornerRadius = dp(20f).toFloat(); setColor(if (night) 0xFF26272D.toInt() else 0xFFEEF0F5.toInt()) }
+        }
+        val value = TextView(this).apply {
+            text = "${grids[i].first}×${grids[i].second}"; gravity = Gravity.CENTER
+            setTextColor(this@SettingsSectionActivity.text); setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); typeface = Fonts.ui(this@SettingsSectionActivity, 650)
+        }
+        fun step(dir: Int) {
+            val n = (i + dir).coerceIn(0, grids.size - 1)
+            if (n == i) { box.performHapticFeedback(android.view.HapticFeedbackConstants.REJECT); return }
+            box.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            i = n
+            value.text = "${grids[i].first}×${grids[i].second}"
+            value.alpha = 0.3f; value.translationY = dp(if (dir > 0) 6f else -6f).toFloat()
+            value.animate().alpha(1f).translationY(0f).setDuration(180).setInterpolator(com.oneuiclone.home.motion.Easing.STANDARD).start()
+            onPick(grids[i].first, grids[i].second)
+        }
+        fun button(t: String, dir: Int) = TextView(this).apply {
+            text = t; gravity = Gravity.CENTER; setTextColor(sub); setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            background = android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22808080), null,
+                GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(android.graphics.Color.WHITE) })
+            setOnClickListener { step(dir) }
+        }
+        box.addView(button("−", -1), LinearLayout.LayoutParams(dp(40f), dp(40f)))
+        box.addView(value, LinearLayout.LayoutParams(dp(46f), dp(40f)))
+        box.addView(button("+", 1), LinearLayout.LayoutParams(dp(40f), dp(40f)))
+        return box
+    }
+
+    /** Makes [id] the layout in use; Home shows it when you go back. */
+    private fun useLayout(id: Int) {
+        val L = com.oneuiclone.home.model.Layouts
+        if (!L.switchTo(this, id)) return
+        window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+        deckFocusId = id
+        build()
+    }
+
+    private fun showNewLayoutSheet() {
+        val L = com.oneuiclone.home.model.Layouts
+        if (newSheet != null) return
+        val layouts = L.list(this)
+        if (layouts.size >= L.MAX) return
+        val active = L.active(this)
+        lateinit var sh: NewLayoutSheet
+        sh = NewLayoutSheet(this, night, primary, layouts.size, active.cols, active.rows, active.name, layoutThumb(active.id),
+            onDone = { name, symbol, copy ->
+                L.create(this, name, symbol, if (copy) active.id else null)?.let { created ->
+                    val nl = created.layout
+                    // a new layout is made to be built: it's the one in use now, ready on Home
+                    L.switchTo(this, nl.id)
+                    deckFocusId = nl.id
+                    android.widget.Toast.makeText(this, "${nl.name} is on your Home screen now. Add apps and widgets as usual.", android.widget.Toast.LENGTH_LONG).show()
+                    widgetCopies.clear()
+                    widgetCopies.addAll(created.widgets.filter { !it.bound || it.needsConfig })
+                    widgetCopiesLayout = nl.id
+                    nextWidgetCopy()
+                }
+            },
+            onClosed = { (sh.parent as? ViewGroup)?.removeView(sh); if (newSheet === sh) newSheet = null; build() })
+        (window.decorView as ViewGroup).addView(sh, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        newSheet = sh
+        sh.requestApplyInsets()
+        sh.open()
+    }
+
+    /**
+     * The next copied widget that needs the user: Launchii's bind permission (asked once; with "Always allow" the
+     * rest bind by themselves) or its app's setup screen, as when the widget was first added.
+     */
+    private fun nextWidgetCopy() {
+        val awm = android.appwidget.AppWidgetManager.getInstance(this)
+        while (true) {
+            val c = widgetCopies.removeFirstOrNull() ?: run { widgetCopyAsked = null; return }
+            widgetCopyAsked = c
+            val bound = awm.getAppWidgetInfo(c.appWidgetId) != null ||
+                try { awm.bindAppWidgetIdIfAllowed(c.appWidgetId, c.profile, c.provider, Bundle()) } catch (_: Exception) { false }
+            if (!bound) {
+                try {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_BIND)
+                        .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, c.appWidgetId)
+                        .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, c.provider)
+                        .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, c.profile), REQUEST_COPY_BIND)
+                    return
+                } catch (_: Exception) { com.oneuiclone.home.model.Layouts.dropWidget(this, widgetCopiesLayout, c.appWidgetId); continue }
+            }
+            if (c.needsConfig && configureWidgetCopy(c)) return
+        }
+    }
+
+    /** Opens [c]'s setup screen; false when it can't open (the widget stays as it is). */
+    private fun configureWidgetCopy(c: com.oneuiclone.home.model.Layouts.WidgetCopy): Boolean = try {
+        android.appwidget.AppWidgetHost(this, com.oneuiclone.home.widgets.WidgetManager.HOST_ID)
+            .startAppWidgetConfigureActivityForResult(this, c.appWidgetId, 0, REQUEST_COPY_CONFIGURE, null)
+        true
+    } catch (_: Exception) { false }
+
+    private fun showRenameSheet(l: com.oneuiclone.home.model.Layouts.Layout) {
+        val L = com.oneuiclone.home.model.Layouts
+        if (newSheet != null) return
+        lateinit var sh: NewLayoutSheet
+        sh = NewLayoutSheet(this, night, primary, 0, l.cols, l.rows, l.name, null, renaming = l,
+            onDone = { name, symbol, _ -> L.update(this, l.id) { it.name = name.ifBlank { l.name }; it.symbol = symbol } },
+            onClosed = { (sh.parent as? ViewGroup)?.removeView(sh); if (newSheet === sh) newSheet = null; build() })
+        (window.decorView as ViewGroup).addView(sh, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        newSheet = sh
+        sh.requestApplyInsets()
+        sh.open()
+    }
+
+    private fun confirmDeleteLayout(l: com.oneuiclone.home.model.Layouts.Layout) {
+        val L = com.oneuiclone.home.model.Layouts
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Delete “${l.name}”?")
+            .setMessage("Its Home screen pages, folders and widgets go. Your apps stay on the Apps screen.")
+            .setPositiveButton("Delete") { _, _ ->
+                val widgetIds = L.delete(this, l.id)
+                val host = android.appwidget.AppWidgetHost(this, com.oneuiclone.home.widgets.WidgetManager.HOST_ID)
+                widgetIds.forEach { try { host.deleteAppWidgetId(it) } catch (_: Exception) {} }
+                deckFocusId = L.activeId(this)
+                build()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    override fun onBackPressed() {
+        newSheet?.let { it.close(); return }
+        @Suppress("DEPRECATION") super.onBackPressed()
     }
 
     // ---------------------------------------------------------------- Gestures
@@ -238,188 +677,6 @@ class SettingsSectionActivity : OneUiPage() {
         leftPageCard()
     }
 
-    private fun leftPageName(mode: String) = when (mode) {
-        Prefs.LEFT_DISCOVER -> "Google Discover"
-        Prefs.LEFT_SKIPII -> "Skipii"
-        else -> "Off"
-    }
-
-    private fun leftPageCard() {
-        val modes = listOf(Prefs.LEFT_OFF, Prefs.LEFT_DISCOVER, Prefs.LEFT_SKIPII)
-        val labels = listOf("Off", "Google Discover", "Skipii")
-        val selected = modes.indexOf(prefs.leftPage).coerceAtLeast(0)
-        groupHeader("Left page", labels[selected])
-        card {
-            pictureTiles(labels, selected, 58f, 92f,
-                draw = { i, c, w, h, on -> drawLeftPage(c, w, h, i, on) }) { i ->
-                prefs.leftPage = modes[i]
-                build()
-            }
-            current?.let { register("Left page", it) }
-
-            when (prefs.leftPage) {
-                Prefs.LEFT_DISCOVER -> {
-                    val googleOk = com.oneuiclone.home.leftpage.DiscoverOverlayClient.isGoogleAppInstalled(this)
-                    val bridge = com.oneuiclone.home.leftpage.DiscoverOverlayClient.installedBridgePackage(this)
-                    val st = com.oneuiclone.home.leftpage.CompanionInstaller.state(
-                        com.oneuiclone.home.leftpage.CompanionInstaller.Target.DISCOVER_COMPANION
-                    )
-                    when {
-                        !googleOk -> {
-                            statusRow(
-                                "Google app required",
-                                "Install or enable the Google app on your phone to use Google Discover.",
-                                ok = false,
-                                action = "Check",
-                                fix = { build() },
-                            )
-                        }
-                        bridge != null -> {
-                            val bridgeLabel = when (bridge) {
-                                com.oneuiclone.home.leftpage.DiscoverOverlayClient.LAUNCHII_COMPANION_PKG -> "Launchii Discover companion"
-                                "app.lawnchair.lawnfeed" -> "Lawnfeed"
-                                "amirz.aidlbridge" -> "AIDLBridge"
-                                else -> bridge
-                            }
-                            statusRow(
-                                "Discover companion ready",
-                                "Connected via $bridgeLabel. Swipe right from your first Home page.",
-                                ok = true,
-                                fix = {},
-                            )
-                        }
-                        else -> {
-                            val actionLabel = when (st.phase) {
-                                com.oneuiclone.home.leftpage.CompanionInstaller.Phase.Downloading -> "${(st.progress * 100).toInt()}%"
-                                com.oneuiclone.home.leftpage.CompanionInstaller.Phase.Installing -> "Installing"
-                                com.oneuiclone.home.leftpage.CompanionInstaller.Phase.Failed -> "Retry"
-                                else -> "Install"
-                            }
-                            val summary = when (st.phase) {
-                                com.oneuiclone.home.leftpage.CompanionInstaller.Phase.Failed ->
-                                    "Download failed (${st.error ?: "try again"}). Tap Retry to download the 16 KB companion from GitHub."
-                                else ->
-                                    "Install the tiny 16 KB Launchii Discover companion from GitHub so Google Discover can connect."
-                            }
-                            statusRow(
-                                "Launchii Discover companion",
-                                summary,
-                                ok = false,
-                                action = actionLabel,
-                                fix = {
-                                    com.oneuiclone.home.leftpage.CompanionInstaller.install(
-                                        this,
-                                        com.oneuiclone.home.leftpage.CompanionInstaller.Target.DISCOVER_COMPANION,
-                                    )
-                                },
-                            )
-                        }
-                    }
-                }
-                Prefs.LEFT_SKIPII -> {
-                    val installed = com.oneuiclone.home.leftpage.SkipiiFeedClient.isInstalled(this)
-                    val hasProvider = installed && com.oneuiclone.home.leftpage.SkipiiFeedClient.hasProvider(this)
-                    val st = com.oneuiclone.home.leftpage.CompanionInstaller.state(
-                        com.oneuiclone.home.leftpage.CompanionInstaller.Target.SKIPII
-                    )
-                    val actionLabel = when (st.phase) {
-                        com.oneuiclone.home.leftpage.CompanionInstaller.Phase.Downloading -> "${(st.progress * 100).toInt()}%"
-                        com.oneuiclone.home.leftpage.CompanionInstaller.Phase.Installing -> "Installing"
-                        com.oneuiclone.home.leftpage.CompanionInstaller.Phase.Failed -> "Retry"
-                        else -> if (installed) "Update" else "Install"
-                    }
-                    when {
-                        hasProvider -> statusRow(
-                            "Skipii connected",
-                            "Swipe right from your first Home page to browse your Skipii Home feed.",
-                            ok = true,
-                            fix = {},
-                            onTap = { com.oneuiclone.home.leftpage.SkipiiFeedClient.openSkipii(this) },
-                        )
-                        installed -> statusRow(
-                            "Update Skipii",
-                            "Install the newest Skipii release so it can share your Home feed with Launchii.",
-                            ok = false,
-                            action = actionLabel,
-                            fix = {
-                                com.oneuiclone.home.leftpage.CompanionInstaller.install(
-                                    this,
-                                    com.oneuiclone.home.leftpage.CompanionInstaller.Target.SKIPII,
-                                )
-                            },
-                        )
-                        else -> statusRow(
-                            "Skipii not installed",
-                            "Download Skipii from GitHub to show your ad-free YouTube Home feed on the left page.",
-                            ok = false,
-                            action = actionLabel,
-                            fix = {
-                                com.oneuiclone.home.leftpage.CompanionInstaller.install(
-                                    this,
-                                    com.oneuiclone.home.leftpage.CompanionInstaller.Target.SKIPII,
-                                )
-                            },
-                        )
-                    }
-                }
-                else -> {
-                    current?.addView(TextView(this).apply {
-                        text = "Choose Google Discover or Skipii to show a feed when you swipe right from your first Home page."
-                        setTextColor(sub); setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                        typeface = Fonts.ui(this@SettingsSectionActivity, 400)
-                        setPadding(dp(20f), 0, dp(20f), dp(14f))
-                    })
-                }
-            }
-        }
-    }
-
-    /** Phone outline with a minus-one card sliding from the left: 0 = Off, 1 = Google Discover, 2 = Skipii. */
-    private fun drawLeftPage(c: Canvas, w: Float, h: Float, kind: Int, on: Boolean) {
-        val ink = if (on) primary else sub
-        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.6f * d; color = ink; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-        val inset = p.strokeWidth
-        c.drawRoundRect(RectF(inset, inset, w - inset, h - inset), 9f * d, 9f * d, p)
-        if (kind == 0) {
-            val g = GlyphDrawable(Glyphs.BLOCK, ink, dp(24f))
-            g.setBounds(0, 0, w.toInt(), h.toInt())
-            g.draw(c)
-            return
-        }
-        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = ink }
-        if (kind == 1) {
-            // Google Discover: 4 dots + stacked card lines
-            val cx = w * 0.5f
-            val r = 2.6f * d
-            fill.color = if (on) 0xFF4285F4.toInt() else ink; c.drawCircle(cx - 5f * d, h * 0.28f, r, fill)
-            fill.color = if (on) 0xFFEA4335.toInt() else ink; c.drawCircle(cx + 5f * d, h * 0.28f, r * 0.85f, fill)
-            fill.color = if (on) 0xFFFBBC05.toInt() else ink; c.drawCircle(cx + 5f * d, h * 0.39f, r * 0.95f, fill)
-            fill.color = if (on) 0xFF34A853.toInt() else ink; c.drawCircle(cx - 5f * d, h * 0.39f, r * 0.8f, fill)
-            fill.color = ink; fill.alpha = if (on) 140 else 95
-            c.drawRoundRect(RectF(w * 0.18f, h * 0.52f, w * 0.82f, h * 0.68f), 4f * d, 4f * d, fill)
-            c.drawRoundRect(RectF(w * 0.18f, h * 0.73f, w * 0.82f, h * 0.86f), 4f * d, 4f * d, fill)
-        } else {
-            // Skipii: red rounded pill with double-play + card below
-            val pillRect = RectF(w * 0.22f, h * 0.22f, w * 0.78f, h * 0.48f)
-            fill.color = if (on) 0xFFFF1E38.toInt() else ink
-            fill.alpha = if (on) 255 else 180
-            c.drawRoundRect(pillRect, 6f * d, 6f * d, fill)
-            val tri = android.graphics.Path()
-            val cy = pillRect.centerY()
-            val hh = pillRect.height() * 0.24f
-            val tw = pillRect.width() * 0.22f
-            fun addTri(x: Float) { tri.moveTo(x, cy - hh); tri.lineTo(x + tw, cy); tri.lineTo(x, cy + hh); tri.close() }
-            addTri(pillRect.left + pillRect.width() * 0.30f)
-            addTri(pillRect.left + pillRect.width() * 0.52f)
-            fill.color = if (on) Color.WHITE else cardColor
-            fill.alpha = 255
-            c.drawPath(tri, fill)
-            fill.color = ink; fill.alpha = if (on) 140 else 95
-            c.drawRoundRect(RectF(w * 0.18f, h * 0.56f, w * 0.82f, h * 0.72f), 4f * d, 4f * d, fill)
-            c.drawRoundRect(RectF(w * 0.18f, h * 0.77f, w * 0.65f, h * 0.85f), 3f * d, 3f * d, fill)
-        }
-    }
-
     /** A little phone with [glyph] in it and an arrow for the swipe, above it (down) or below it (up). */
     private fun drawSwipe(c: Canvas, w: Float, h: Float, glyph: String, down: Boolean, on: Boolean) {
         val ink = if (on) primary else sub
@@ -446,14 +703,15 @@ class SettingsSectionActivity : OneUiPage() {
     private fun searchPage() {
         groupHeader("Results")
         card {
-            toggle("Web suggestions", "Show Google suggestions as you type. What you type is sent to Google.", prefs.webSuggestions) { prefs.webSuggestions = it }
+            if (onlineSearch != null) toggle("Web suggestions", "Show Google suggestions as you type. What you type is sent to Google.", prefs.webSuggestions) { prefs.webSuggestions = it }
             val usage = com.oneuiclone.home.model.AppUsage(this).systemAllowed
             linkRow("Most used apps first", if (usage) "Allowed · ranked by how often you open each app, wherever you open them from"
                 else "Allow usage access so search knows the apps you open most, wherever you open them from, and split-screen apps close cleanly") {
                 openUsageAccess()
             }
             val contacts = SetupActivity.contactsAllowed(this)
-            row("Contacts in search", if (contacts) "Allowed · find people from search" else "Not allowed yet · find people from search", primary,
+            row("Contacts in search", (if (contacts) "Allowed" else "Not allowed yet") + " · " +
+                CONTACTS_SUMMARY.replaceFirstChar { it.lowercase() }, primary,
                 if (contacts) tick() else pill("Allow", ghost = true), {
                 if (contacts) openAppDetails() else SetupActivity.askContacts(this)
             })
@@ -484,12 +742,17 @@ class SettingsSectionActivity : OneUiPage() {
                 else -> "Off"
             }
             linkRow("Swipe to search", "$swipe · in Gestures") { open(GESTURES, if (prefs.swipeUpSearch && !prefs.swipeDownSearch) "Swipe up" else "Swipe down") }
-            linkRow("Search button on Home", "${if (prefs.hideSearchRow) "Hidden" else "Shown"} · in Layout") { open(LAYOUT, "Hide search bar and page indicators") }
+            toggle("Compact Search and Spaces", "With two or more Spaces, show just the magnifier beside the Space name.", prefs.compactSearch) {
+                prefs.compactSearch = it
+            }
+            linkRow("Search button on Home", "${if (prefs.hideSearchRow) "Hidden" else "Shown"} · in Spaces") { open(LAYOUT, "Hide search bar and page dots") }
         }
     }
 
-    private fun openUsageAccess() = tryStart(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:$packageName")),
-        Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+    private fun openUsageAccess() = beforeUsageAccess {
+        tryStart(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:$packageName")),
+            Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+    }
 
     private fun openAppDetails() = tryStart(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
@@ -517,7 +780,7 @@ class SettingsSectionActivity : OneUiPage() {
             }
             register("Folder icons", box.first())
             val keep = toggle("Keep folders and widgets squircle", if (shape == IconShape.SQUIRCLE) "For any icon shape but Squircle. Your icons are Squircle."
-                else "Folders and Launchii's widgets stay One UI's shape. Only app icons change.", prefs.keepSquircle) {
+                else "Folders and Launchii's widgets keep their rounded square shape. Only app icons change.", prefs.keepSquircle) {
                 prefs.keepSquircle = it; build()
             }
             if (shape == IconShape.SQUIRCLE) { keep.alpha = 0.4f; keep.isEnabled = false; keep.isClickable = false; keep.getChildAt(keep.childCount - 1).isEnabled = false }
@@ -561,9 +824,13 @@ class SettingsSectionActivity : OneUiPage() {
     private fun badgesPage() {
         val granted = BadgeService.isEnabled(this)
         val quiet = prefs.badgeStyle == Prefs.BADGE_QUIET
-        val askAccess = {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
-                .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, BadgeService::class.java).flattenToString()))
+        fun askAccess(enableBadges: Boolean) {
+            beforeNotificationAccess(cancel = { build() }) {
+                if (enableBadges) prefs.badges = true
+                tryStart(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, ComponentName(this, BadgeService::class.java).flattenToString()),
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
         }
         groupHeader("Badges")
         card {
@@ -573,33 +840,38 @@ class SettingsSectionActivity : OneUiPage() {
                 prefs.badgeNumbers -> "Show with number"
                 else -> "Show without number"
             }, prefs.badges && granted) {
-                prefs.badges = it
-                if (it && !granted) askAccess()
+                if (it && !granted) askAccess(true) else prefs.badges = it
             }
-            val chosen = badgeStyles.indexOf(prefs.badgeStyle).coerceAtLeast(1)
+            val chosen = badgeStyles.indexOf(prefs.badgeStyle).takeIf { it >= 0 } ?: 1
             val box = added {
-                row("Badge style", listOf("One UI's orange badge", "A cream badge, the number in a deep shade of your Icon colour",
+                row("Badge style", listOf("Classic orange badge", "A cream badge, the number in a deep shade of your Icon colour",
                     "A cream dot, no number")[chosen], sub, null, null).setPadding(dp(24f), dp(14f), dp(20f), dp(2f))
-                pictureTiles(listOf("One UI orange", "Matched", "Quiet dot"), chosen, 56f, 56f,
+                pictureTiles(listOf("Classic orange", "Matched", "Quiet dot"), chosen, 56f, 56f,
                     draw = { i, c, w, h, _ -> drawBadge(c, w, h, badgeStyles[i]) }) { i -> prefs.badgeStyle = badgeStyles[i]; build() }
             }
             register("Badge style", box.first())
             val numbers = toggle("Show number on badges", if (quiet) "Quiet dots have no number" else null, prefs.badgeNumbers) { prefs.badgeNumbers = it; build() }
             if (quiet) { numbers.alpha = 0.4f; numbers.isClickable = false; (numbers.getChildAt(numbers.childCount - 1) as Switch).isEnabled = false }
             statusRow("Notification access", if (granted) "Allowed. Badges need it." else "Not allowed yet. Badges need it.", granted,
-                fix = { prefs.badges = true; askAccess() }, onTap = { askAccess() })
+                fix = { askAccess(true) }, onTap = { askAccess(false) })
         }
         groupHeader("Bubbles")
         card {
             val bubblesMissing = AppBubbles.missing(this)
-            toggle("App bubbles", if (prefs.appBubbles && bubblesMissing != null) bubblesMissing
-                else "Touch and hold an app, then tap Bubble to open it in a floating window.", prefs.appBubbles) {
-                prefs.appBubbles = it
-                if (it && bubblesMissing != null) AppBubbles.setUp(this)
+            toggle("App bubbles", when {
+                prefs.appBubbles && bubblesMissing != null -> bubblesMissing
+                BUBBLE_OPT_IN -> "$BUBBLE_DESCRIPTION. Turning this off also closes Launchii’s bubbles."
+                else -> "Touch and hold an app, then tap Bubble to open it in a floating window."
+            }, prefs.appBubbles) { enabled ->
+                if (enabled) AppBubbles.setUp(this, enableMenu = true, onCancel = { build() }, onReady = { build() })
+                else {
+                    AppBubbles.disable(this)
+                    build()
+                }
             }
             val ready = AppBubbles.ready(this)
             statusRow("Notifications and bubbles", if (ready) "Allowed. Bubbles need them." else "Not allowed yet. Bubbles need them.", ready,
-                fix = { prefs.appBubbles = true; AppBubbles.setUp(this) },
+                fix = { AppBubbles.setUp(this, enableMenu = true, onReady = { build() }) },
                 onTap = { tryStart(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) })
         }
     }
@@ -669,22 +941,23 @@ class SettingsSectionActivity : OneUiPage() {
                 tryStart(Intent(Settings.ACTION_HOME_SETTINGS))
             }
             step("Your wallpaper", if (state[1]) "Set in $appName, so blur and zoom work" else "Blur and zoom need $appName to set your wallpaper. Choose your photo once more.",
-                GLYPH_WALLPAPER, 0xFFE8507D.toInt(), state[1], "Choose",
+                Glyphs.IMAGE, 0xFFE8507D.toInt(), state[1], "Choose",
                 onDone = { startActivity(Intent(this, WallpaperStyleActivity::class.java)) }) { pickPhoto() }
-            step("Notifications and bubbles", "Open apps in floating bubbles", GLYPH_BUBBLE, 0xFFF5923E.toInt(), state[2], "Allow",
+            step("Notifications and bubbles", BUBBLE_DESCRIPTION, Glyphs.BUBBLE, 0xFFF5923E.toInt(), state[2], "Allow",
                 onDone = { tryStart(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)) }) {
-                prefs.appBubbles = true
-                AppBubbles.setUp(this)
+                AppBubbles.setUp(this, enableMenu = true, onReady = { build() })
             }
-            step("Notification access", "Notification badges on app icons", GLYPH_BADGE, 0xFFEF5350.toInt(), state[3], "Allow",
-                onDone = { tryStart(listener, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) {
-                prefs.badges = true
-                tryStart(listener, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            step("Notification access", "Notification badges on app icons", Glyphs.BADGE, 0xFFEF5350.toInt(), state[3], "Allow",
+                onDone = { beforeNotificationAccess { tryStart(listener, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } }) {
+                beforeNotificationAccess {
+                    prefs.badges = true
+                    tryStart(listener, Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
             }
             step("Usage access", "Most used apps first in search, and split screen closes cleanly", GLYPH_USAGE, 0xFF34B36B.toInt(), state[4], "Allow") {
                 openUsageAccess()
             }
-            step("Contacts", "Find people from search", GLYPH_CONTACTS, 0xFF3E91FF.toInt(), state[5], "Allow",
+            step("Contacts", CONTACTS_SUMMARY, GLYPH_CONTACTS, 0xFF3E91FF.toInt(), state[5], "Allow",
                 onDone = { openAppDetails() }) { SetupActivity.askContacts(this) }
         }
         val again = LinearLayout(this).apply {
@@ -724,6 +997,17 @@ class SettingsSectionActivity : OneUiPage() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQUEST_COPY_BIND -> {
+                val c = widgetCopyAsked ?: return
+                // a no: the copy goes without that widget; a yes: on to its setup screen, if it has one
+                if (resultCode != RESULT_OK) com.oneuiclone.home.model.Layouts.dropWidget(this, widgetCopiesLayout, c.appWidgetId)
+                else if (c.needsConfig && configureWidgetCopy(c)) return
+                nextWidgetCopy(); return
+            }
+            // backed out of the setup: the widget stays (as copied; it can be set up or removed from Home)
+            REQUEST_COPY_CONFIGURE -> { nextWidgetCopy(); return }
+        }
         val uri = data?.data
         if (requestCode != REQUEST_PHOTO || resultCode != RESULT_OK || uri == null) return
         // positioned and set there, then back here (build runs on resume and ticks the row)
@@ -744,7 +1028,7 @@ class SettingsSectionActivity : OneUiPage() {
     /** Earlier layouts (WorkspaceModel snapshots), newest first; read with a model of their own, let go at once. */
     private fun snapshots(): List<com.oneuiclone.home.model.WorkspaceModel.Snapshot> {
         val repo = com.oneuiclone.home.model.AppRepository(this, com.oneuiclone.home.icons.IconFactory(this), 1)
-        return try { com.oneuiclone.home.model.WorkspaceModel(this, repo).snapshots() } catch (_: Exception) { emptyList() } finally { repo.destroy() }
+        return try { com.oneuiclone.home.model.WorkspaceModel(this, repo, com.oneuiclone.home.model.Layouts.activeId(this)).snapshots() } catch (_: Exception) { emptyList() } finally { repo.destroy() }
     }
 
     private fun describe(s: com.oneuiclone.home.model.WorkspaceModel.Snapshot): Pair<String, String> {
@@ -756,13 +1040,13 @@ class SettingsSectionActivity : OneUiPage() {
         return "${fmt.format(d)}, ${time.format(d)}" to parts.joinToString(" · ")
     }
 
-    /** Puts [snap] back on Home: through the running Home, else straight into the saved layout (as the old dialog did). */
+    /** Puts [snap] back in its space: through the running Home if it shows that one, else straight into the space's file. */
     private fun restore(snap: com.oneuiclone.home.model.WorkspaceModel.Snapshot) {
         val home = com.oneuiclone.home.Launcher.live?.get()
         val ok = home?.restoreLayout(snap) ?: run {
             val repo = com.oneuiclone.home.model.AppRepository(this, com.oneuiclone.home.icons.IconFactory(this), 1)
             try {
-                val model = com.oneuiclone.home.model.WorkspaceModel(this, repo)
+                val model = com.oneuiclone.home.model.WorkspaceModel(this, repo, snap.layoutId)
                 model.load()
                 model.restore(snap)
             } finally { repo.destroy() }
@@ -825,13 +1109,14 @@ class SettingsSectionActivity : OneUiPage() {
             typeface = Fonts.ui(this@SettingsSectionActivity, 700); setPadding(0, dp(14f), 0, 0)
         })
         head.addView(TextView(this).apply {
-            text = "Version $version"; setTextColor(sub); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            text = "Version $version · ${getString(R.string.edition_name)}"; setTextColor(sub); setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             typeface = Fonts.ui(this@SettingsSectionActivity, 400)
         })
         list.addView(head)
         register("About $appName", head)
         card {
             updateRow()
+            linkRow("Privacy policy", "Data use, storage and your choices") { showPrivacyPolicy() }
             linkRow("Open source licences", "Inter typeface") {
                 AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle("Inter typeface")
@@ -843,73 +1128,4 @@ class SettingsSectionActivity : OneUiPage() {
         developerCard()
     }
 
-    /**
-     * Software update: mirrors Home's Update pill (AppUpdate, which stays on Home as it is). Tapping checks GitHub
-     * right away (bypassing the 6-hour timer), or installs when a newer version is ready.
-     */
-    private fun updateRow() {
-        var manualCheck = false
-        val trigger = {
-            val busy = AppUpdate.isChecking || AppUpdate.phase == AppUpdate.Phase.Downloading || AppUpdate.phase == AppUpdate.Phase.Installing
-            if (!busy) {
-                if (AppUpdate.available != null) {
-                    AppUpdate.install(this)
-                } else {
-                    manualCheck = true
-                    AppUpdate.checkNow(this) { if (!isDestroyed) handler.post(updateTicker) }
-                }
-                handler.post(updateTicker)
-            }
-        }
-        val refreshIcon = ImageView(this).apply {
-            setImageDrawable(GlyphDrawable(Glyphs.REFRESH, sub, dp(20f)))
-            scaleType = ImageView.ScaleType.CENTER
-        }
-        val spin = android.animation.ObjectAnimator.ofFloat(refreshIcon, View.ROTATION, 0f, 360f).apply {
-            duration = 900L
-            repeatCount = android.animation.ValueAnimator.INFINITE
-            interpolator = android.view.animation.LinearInterpolator()
-        }
-        val updateButton = pill("Update", glyph = Glyphs.DOWNLOAD) { trigger() }
-        val actions = FrameLayout(this).apply {
-            addView(refreshIcon, FrameLayout.LayoutParams(dp(24f), dp(24f), Gravity.END or Gravity.CENTER_VERTICAL))
-            addView(updateButton, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(36f), Gravity.END or Gravity.CENTER_VERTICAL))
-        }
-        val r = row("Software update", "", primary, actions, { trigger() })
-        val summary = (r.getChildAt(0) as LinearLayout).getChildAt(1) as TextView
-        updateShown = {
-            val rel = AppUpdate.available
-            val checking = AppUpdate.isChecking
-            val busy = AppUpdate.phase == AppUpdate.Phase.Downloading || AppUpdate.phase == AppUpdate.Phase.Installing
-            summary.text = when {
-                checking -> "Checking for updates…"
-                rel != null && AppUpdate.phase == AppUpdate.Phase.Downloading -> "Downloading version ${rel.version}… ${(AppUpdate.progress * 100).toInt()}%"
-                rel != null && AppUpdate.phase == AppUpdate.Phase.Installing -> "Installing version ${rel.version}…"
-                rel != null && AppUpdate.phase == AppUpdate.Phase.Failed -> "Couldn't update to version ${rel.version}. Tap Update to try again."
-                rel != null -> "Version ${rel.version} is ready. The Update pill on Home does the same."
-                AppUpdate.lastCheckFailed -> "Couldn't check for updates. Tap to try again."
-                manualCheck && AppUpdate.lastCheckedAt > 0L -> "Up to date · checked just now"
-                else -> "Up to date · tap to check"
-            }
-            updateButton.visibility = if (!checking && rel != null && !busy) View.VISIBLE else View.GONE
-            refreshIcon.visibility = if (checking || (rel == null && !busy)) View.VISIBLE else View.GONE
-            if (checking) {
-                if (!spin.isStarted) spin.start()
-            } else if (spin.isStarted) {
-                spin.cancel()
-                refreshIcon.rotation = 0f
-            }
-            checking || busy
-        }
-        handler.post(updateTicker)
-    }
-
-    /** Shows the update's state in the Software update row; true while checking, downloading, or installing. */
-    private var updateShown: (() -> Boolean)? = null
-    private val updateTicker = object : Runnable {
-        override fun run() {
-            if (isDestroyed) return
-            if (updateShown?.invoke() == true) handler.postDelayed(this, 300)
-        }
-    }
 }

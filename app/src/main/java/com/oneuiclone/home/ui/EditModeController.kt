@@ -37,6 +37,7 @@ class EditModeController(
     private val onAddPage: () -> Unit,
     private val buttons: List<Pair<String, () -> Unit>>,
     private val onDeletePage: (Int) -> Unit = {},
+    private val onRewind: () -> Unit,
     /** Home screen search button: hidden with the dock, the page dots re-centre. */
     /** The Home screen's Search pill (and the Update pill beside it), hidden like the dock while editing. */
     private val homeButtons: () -> List<View> = { emptyList() },
@@ -47,6 +48,7 @@ class EditModeController(
     private var panel: LinearLayout? = null
     private var plusPage: PlusPage? = null
     private var headers: PageHeaders? = null
+    private var historyButton: TextView? = null
     private val scaleHolder = FloatValueHolder(1f)
 
     private val dp get() = dpProvider()
@@ -153,6 +155,7 @@ class EditModeController(
                 for (i in 0 until ws.childCount) (ws.getChildAt(i).background as? GradientDrawable)?.alpha = (255 * cardA).toInt()
                 plusPage?.alpha = cardA
                 headers?.alpha = cardA
+                historyButton?.let { it.alpha = cardA; it.visibility = if (cardA > 0f) View.VISIBLE else View.INVISIBLE }
                 // panel: PageEditPanelTranslation 200 ms SINE_OUT_70
                 panel?.let { pn ->
                     val t = Easing.SINE_OUT_70.getInterpolation((ms / 200f).coerceIn(0f, 1f))
@@ -212,6 +215,25 @@ class EditModeController(
         hd.alpha = 0f
         homeLayer.addView(hd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (dp.heightPx * 0.138f).toInt()))
         headers = hd
+        val history = TextView(context).apply {
+            text = "↶  Rewind"
+            typeface = Fonts.ui(context, 620)
+            setTextColor(android.graphics.Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, dp.dp(14f))
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                cornerRadius = dp.dp(24f)
+                setColor(0x88241F38.toInt())
+                setStroke(dp.dpi(1f), 0x40ffffff)
+            }
+            setOnClickListener { if (isActive) onRewind() }
+            alpha = 0f
+        }
+        homeLayer.addView(history, FrameLayout.LayoutParams(dp.dpi(108f), dp.dpi(44f), Gravity.TOP or Gravity.END).apply {
+            topMargin = maxOf(dp.insets.top, (dp.heightPx * .138f).toInt() - dp.dpi(54f))
+            marginEnd = dp.dpi(14f)
+        })
+        historyButton = history
     }
 
     /** Workspace scrolled while editing: the delete buttons ride along with their pages. */
@@ -237,6 +259,8 @@ class EditModeController(
         panel = null
         headers?.let { homeLayer.removeView(it) }
         headers = null
+        historyButton?.let { homeLayer.removeView(it) }
+        historyButton = null
         isActive = false
         workspace().pageLocked = { false }
         hotseat().visibility = View.VISIBLE
@@ -351,6 +375,15 @@ class EditModeController(
                     }, p)
                     canvas.drawCircle(s * 0.3f, s * 0.7f, s * 0.15f, p)
                     canvas.drawRoundRect(s * 0.56f, s * 0.55f, s * 0.86f, s * 0.85f, s * 0.06f, s * 0.06f, p)
+                }
+                label.startsWith("Space") -> {
+                    // two Homes stacked like cards (Settings › Layout's deck)
+                    val gap = s * 0.08f
+                    canvas.save()
+                    canvas.clipOutRect(s * 0.14f - gap, s * 0.3f - gap, s * 0.7f + gap, s * 0.88f + gap)
+                    canvas.drawRoundRect(s * 0.3f, s * 0.12f, s * 0.86f, s * 0.7f, s * 0.1f, s * 0.1f, p)
+                    canvas.restore()
+                    canvas.drawRoundRect(s * 0.14f, s * 0.3f, s * 0.7f, s * 0.88f, s * 0.1f, s * 0.1f, p)
                 }
                 label.startsWith("Widgets") -> {
                     val g = s * 0.06f

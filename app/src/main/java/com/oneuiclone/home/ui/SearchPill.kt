@@ -3,10 +3,12 @@ package com.oneuiclone.home.ui
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.view.View
+import androidx.core.graphics.PathParser
 import com.oneuiclone.home.device.DeviceProfile
 
 /**
@@ -32,9 +34,12 @@ class SearchPill(context: Context, private val dp: DeviceProfile, private val hi
         style = Paint.Style.STROKE
         strokeWidth = dp.dp(2f)
         strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
     private val rect = RectF()
     private val path = Path()
+    private val gearMatrix = Matrix()
+    private val gearSource: Path? = if (circle) PathParser.createPathFromPathData(GEAR_PATH) else null
 
     init {
         isClickable = true
@@ -73,11 +78,20 @@ class SearchPill(context: Context, private val dp: DeviceProfile, private val hi
         canvas.drawRoundRect(rect, r, r, fill)
         canvas.drawRoundRect(rect, r, r, border)
         if (circle) {
-            // ⋮ more button (SupportFloatingMoreMenu)
-            val cx = width / 2f; val cy = height / 2f
-            glyph.style = Paint.Style.FILL
-            for (i in -1..1) canvas.drawCircle(cx, cy + i * dp.dp(6f), dp.dp(2.2f), glyph)
-            glyph.style = Paint.Style.STROKE
+            // Launcher settings gear button (stroked to match the Search magnifier)
+            val src = gearSource ?: return
+            val box = dp.dp(22f)
+            val scale = box / 24f
+            path.set(src)
+            gearMatrix.reset()
+            gearMatrix.setScale(scale, scale)
+            gearMatrix.postTranslate((width - box) / 2f, (height - box) / 2f)
+            path.transform(gearMatrix)
+            val prevStroke = glyph.strokeWidth
+            glyph.strokeWidth = dp.dp(1.8f)
+            canvas.drawPath(path, glyph)
+            canvas.drawCircle(width / 2f, height / 2f, box * 0.145f, glyph)
+            glyph.strokeWidth = prevStroke
             return
         }
         // magnifier glyph (24dp box)
@@ -92,6 +106,20 @@ class SearchPill(context: Context, private val dp: DeviceProfile, private val hi
         val fm = text.fontMetrics
         val baseline = height / 2f - (fm.ascent + fm.descent) / 2f
         canvas.drawText(hint, gx + box + dp.dp(6f), baseline, text)
+    }
+
+    companion object {
+        // 24×24 rounded 6-tooth One UI / Material settings gear outer contour
+        private const val GEAR_PATH =
+            "M19.5,12c0,-0.23 -0.01,-0.45 -0.03,-0.68l1.86,-1.41c0.4,-0.3 0.51,-0.86 0.26,-1.3l-1.87,-3.23" +
+            "c-0.25,-0.44 -0.79,-0.62 -1.25,-0.42l-2.15,0.91c-0.37,-0.26 -0.76,-0.49 -1.17,-0.68l-0.29,-2.31" +
+            "C14.8,2.38 14.37,2 13.87,2h-3.73C9.63,2 9.2,2.38 9.14,2.88L8.85,5.19c-0.41,0.19 -0.8,0.42 -1.17,0.68" +
+            "L5.53,4.96c-0.46,-0.2 -1,-0.02 -1.25,0.42L2.41,8.62c-0.25,0.44 -0.14,0.99 0.26,1.3l1.86,1.41" +
+            "C4.51,11.55 4.5,11.77 4.5,12s0.01,0.45 0.03,0.68l-1.86,1.41c-0.4,0.3 -0.51,0.86 -0.26,1.3l1.87,3.23" +
+            "c0.25,0.44 0.79,0.62 1.25,0.42l2.15,-0.91c0.37,0.26 0.76,0.49 1.17,0.68l0.29,2.31" +
+            "C9.2,21.62 9.63,22 10.13,22h3.73c0.5,0 0.93,-0.38 0.99,-0.88l0.29,-2.31c0.41,-0.19 0.8,-0.42 1.17,-0.68" +
+            "l2.15,0.91c0.46,0.2 1,0.02 1.25,-0.42l1.87,-3.23c0.25,-0.44 0.14,-0.99 -0.26,-1.3l-1.86,-1.41" +
+            "C19.49,12.45 19.5,12.23 19.5,12z"
     }
 }
 

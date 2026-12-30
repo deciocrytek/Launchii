@@ -72,6 +72,8 @@ class BackgroundController(
 
     val current get() = kind
     val currentProgress get() = progress
+    /** Nothing blurred or dimmed: no kind, or one that has faded all the way out. */
+    val atRest get() = kind == Kind.NONE || (progress <= 0f && from == Kind.NONE)
 
     private fun apply() {
         val p = progress
