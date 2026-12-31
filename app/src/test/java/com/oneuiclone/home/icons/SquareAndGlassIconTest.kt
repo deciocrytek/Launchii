@@ -7,11 +7,12 @@ import org.junit.Test
 class SquareAndGlassIconTest {
 
     @Test
-    fun squareCornerRatioMatchesIosContinuousSquare() {
-        assertEquals(0.2237f, IconShape.SQUARE_CORNER_RATIO, 0.0005f)
-        // Continuous corner starts 1.52866*r from each corner; flat straight edge per side stays > 30 %.
-        val flatShare = 1f - 2f * 1.52866f * IconShape.SQUARE_CORNER_RATIO
-        assertTrue("Expected >30% straight edge per side, got $flatShare", flatShare > 0.30f)
+    fun squareCornerMatchesIosDiagonalInset() {
+        // Icon Composer (iOS 26 and 27) crosses the diagonal at (78, 78) on a 1024 px square.
+        // Evaluate the middle cubic at t = 0.5, scaling the 98-unit visible mask to that width.
+        val midpoint = (0.63149f + 3f * 0.37282f + 3f * 0.16906f + 0.07491f) / 8f
+        val inset = midpoint * IconShape.SQUARE_CORNER * 1024f / 98f
+        assertEquals(78f, inset, 1f)
     }
 
     @Test

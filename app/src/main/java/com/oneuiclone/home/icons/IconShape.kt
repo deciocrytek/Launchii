@@ -62,12 +62,10 @@ object IconShape {
     /** One UI 8.5's config_icon_mask (IconFactory.ONE_UI_MASK) redrawn to start at the top and run clockwise. */
     private const val SQUIRCLE_PATH = "M50,1C77.063,1,99,6.935,99,50C99,93.063,77.063,99,50,99C22.935,99,1,93.063,1,50C1,6.935,22.935,1,50,1z"
     /**
-     * Square is the iPhone's icon shape: a rounded square with Apple's continuous corners (radius 22.37 % of the
-     * side). Pairing 22.37 % with [IOS_CORNER]'s 1.52866× run-in leaves ~31.6 % flat edge per side (7/27 left only
-     * ~20.7 %, making icons look pillowy next to iOS).
+     * Square uses the 0.403 continuous corner. At equal visible widths, a radius of 7/27 of the side
+     * tracks the iOS 26 and 27 Icon Composer outlines to within a pixel at 1024 px.
      */
-    internal const val SQUARE_CORNER_RATIO = 0.2237f
-    private const val SQUARE_CORNER = 98f * SQUARE_CORNER_RATIO
+    internal const val SQUARE_CORNER = 98f * 7f / 27f
     /**
      * One continuous corner, in units of the radius: (back along the side coming in, along the side going out),
      * the points of UIBezierPath(roundedRect:cornerRadius:)'s corner, made symmetric about the diagonal. The curve
