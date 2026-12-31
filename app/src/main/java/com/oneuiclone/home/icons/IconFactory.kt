@@ -38,6 +38,16 @@ class IconFactory(private val context: Context) {
         private const val TRAY_COLOR = 0xFFFEFEFE.toInt()          // ICON_BG_COLOR (-65794)
         private const val NIGHT_LAYER = 0x19000000                  // sLayerColorForNight
         private const val CONTAIN_SCALE = 0.72f                     // DEFAULT_THEME_APPICON_SCALE
+        private const val CONTAIN_SCALE_SQUARE = 0.78f
+        /**
+         * Square icons have ~21 % more corner area than Android's 66 dp circle-safe adaptive zone, so padded
+         * foregrounds look zoomed out next to iOS. Under [IconShape.SQUARE], gently zoom adaptive layers up to
+         * [SQUARE_ZOOM_TARGET] while keeping foreground content within [SQUARE_ZOOM_MAX_REACH] of the centre
+         * (≥ 8.5 % margin on every side) so full-bleed or edge-hugging artwork is never clipped.
+         */
+        internal const val SQUARE_ZOOM_TARGET = 1.13f
+        internal const val SQUARE_ZOOM_MAX_REACH = 0.415f
+        private const val SQUARE_PROBE_SIZE = 48
         private const val ANALYSIS_SIZE = 192
         /** Dark icons' plate: near-black, a touch lighter at the top (One UI 8.5 / iOS 18 dark icons). */
         private const val DARK_TOP = 0xFF2E2E31.toInt()
@@ -69,8 +79,9 @@ class IconFactory(private val context: Context) {
          * WhatsApp's handset are still cut.
          */
         private val CLEAR_KEEP_INSIDE = setOf("com.google.android.calendar", "com.samsung.android.calendar")
-        /** The logo's width as a share of the plate (One UI's Chrome: ≈ 74 %). */
+        /** The logo's width as a share of the plate (One UI's Chrome: ≈ 74 %; Square/iOS: ≈ 80 %). */
         private const val CHROME_LOGO_FRACTION = 0.74f
+        private const val CHROME_LOGO_SQUARE_FRACTION = 0.80f
         /** The Chrome logo's white ring (around the blue centre), as a share of its radius. */
         private const val CHROME_RING = 0.46f
         /** Icon theme › Dot ([homeIcon]'s look): the glyph as an even grid of dots, black on paper or white on black. */
@@ -307,12 +318,15 @@ class IconFactory(private val context: Context) {
         private const val IOS_DARK_TOP = 0xFF333333.toInt()
         private const val IOS_DARK_BOTTOM = 0xFF101010.toInt()
         private const val IOS_DARK_PLATE = 0xFF222222.toInt()
-        /** The glass rim: white over the edge at the top, the sides and the foot, and the stroke's width (a share of the icon). */
-        private val IOS_RIM_LIGHT = floatArrayOf(0.52f, 0.33f, 0.15f)
-        private val IOS_RIM_DARK = floatArrayOf(0.16f, 0.07f, 0.05f)
-        private const val IOS_RIM_WIDTH = 0.028f
-        /** How opaque a white part of the symbol is at its foot (it's 1 at its top). */
-        private const val IOS_FADE = 0.5f
+        /**
+         * iOS 26 Liquid Glass rim: diagonal specular catchlights (top-left primary glint, shoulder, quiet cross-diagonal,
+         * bottom-right secondary bounce) and hairline stroke width as a share of the icon (outer half clipped by [clip]).
+         */
+        private val IOS_RIM_LIGHT = floatArrayOf(0.56f, 0.14f, 0.05f, 0.38f)
+        private val IOS_RIM_DARK = floatArrayOf(0.32f, 0.08f, 0.03f, 0.22f)
+        private const val IOS_RIM_WIDTH = 0.020f
+        /** How opaque a white part of the symbol is at its foot (1 at its top); subtle enough that logos stay crisp. */
+        internal const val IOS_FADE = 0.84f
         private const val DOODLE_PAPER_LIGHT = 0xFFFFFAF0.toInt()
         private const val DOODLE_PAPER_DARK = 0xFF1E1D1B.toInt()
         private const val DOODLE_INK_LIGHT = 0xFF262421.toInt()
@@ -464,6 +478,110 @@ class IconFactory(private val context: Context) {
 
         /** The icon shape (Icons › Icon shape, [IconShape.current]) in a [size] box. */
         fun maskPath(size: Float): Path = IconShape.path(size)
+
+        /**
+         * Safe zoom factor in `[1f, SQUARE_ZOOM_TARGET]` for a foreground whose visible bounds are
+         * `[left, top, right, bottom]` inside a `[size]×[size]` viewport. Clamps smoothly down to `1f` as content
+         * approaches [SQUARE_ZOOM_MAX_REACH] from the centre so full-bleed or edge-hugging art is never clipped.
+         */
+        internal fun squareZoomForBounds(left: Int, top: Int, right: Int, bottom: Int, size: Int): Float {
+            if (size <= 0 || right <= left || bottom <= top) return 1f
+            val half = size / 2f
+            val reach = maxOf(half - left, right - half, half - top, bottom - half) / size
+            if (reach <= 0f || reach >= SQUARE_ZOOM_MAX_REACH) return 1f
+            return (SQUARE_ZOOM_MAX_REACH / reach).coerceIn(1f, SQUARE_ZOOM_TARGET)
+        }
+
+        /**
+         * Safe Square-icon zoom computed directly from a `[size]×[size]` ARGB probe of an adaptive foreground layer.
+         * Transparent-margin logos use their opaque bounds; full-bleed foregrounds that bake a uniform solid plate
+         * around a centred symbol measure the symbol against that perimeter colour; photos/illustrations stay `1f`.
+         */
+        internal fun squareZoomFromPixels(px: IntArray, size: Int): Float {
+            if (size <= 0 || px.size < size * size) return 1f
+            var l = size; var t = size; var r = -1; var b = -1
+            for (y in 0 until size) {
+                val row = y * size
+                for (x in 0 until size) {
+                    if (((px[row + x] ushr 24) and 0xFF) > 26) {
+                        if (x < l) l = x
+                        if (x > r) r = x
+                        if (y < t) t = y
+                        if (y > b) b = y
+                    }
+                }
+            }
+            if (r < 0) return 1f
+            val half = size / 2f
+            val reach = maxOf(half - l, (r + 1) - half, half - t, (b + 1) - half) / size
+            if (reach < 0.46f) return squareZoomForBounds(l, t, r + 1, b + 1, size)
+            val plate = uniformPerimeterColor(px, size) ?: return 1f
+            var cl = size; var ct = size; var cr = -1; var cb = -1
+            for (y in 0 until size) {
+                val row = y * size
+                for (x in 0 until size) {
+                    val p = px[row + x]
+                    if (((p ushr 24) and 0xFF) > 26 && rgbDist(p, plate) > 0.08f) {
+                        if (x < cl) cl = x
+                        if (x > cr) cr = x
+                        if (y < ct) ct = y
+                        if (y > cb) cb = y
+                    }
+                }
+            }
+            return if (cr < 0) 1f else squareZoomForBounds(cl, ct, cr + 1, cb + 1, size)
+        }
+
+        private fun rgbDist(a: Int, b: Int): Float {
+            val dr = ((a ushr 16) and 0xFF) - ((b ushr 16) and 0xFF)
+            val dg = ((a ushr 8) and 0xFF) - ((b ushr 8) and 0xFF)
+            val db = (a and 0xFF) - (b and 0xFF)
+            return kotlin.math.sqrt((dr * dr + dg * dg + db * db).toFloat()) / 441.7f
+        }
+
+        /** Returns the uniform opaque border colour of a `[size]×[size]` probe, or null if the perimeter varies. */
+        private fun uniformPerimeterColor(px: IntArray, size: Int): Int? {
+            if (size < 3) return null
+            val ref = px[0]
+            if (((ref ushr 24) and 0xFF) < 230) return null
+            var match = 0
+            var total = 0
+            fun check(p: Int) {
+                total++
+                if (((p ushr 24) and 0xFF) >= 230 && rgbDist(p, ref) < 0.05f) match++
+            }
+            for (x in 0 until size) {
+                check(px[x])
+                check(px[(size - 1) * size + x])
+            }
+            for (y in 1 until size - 1) {
+                check(px[y * size])
+                check(px[y * size + size - 1])
+            }
+            return if (total > 0 && match >= total * 0.92f) ref else null
+        }
+
+        /** Extra inset on each side of a `[size]×[size]` adaptive icon viewport at [zoom] (`1f` → standard 25 % inset). */
+        internal fun adaptiveLayerInset(size: Int, zoom: Float = 1f): Int =
+            ((1.5f * zoom.coerceAtLeast(1f) - 1f) * 0.5f * size).roundToInt()
+
+        internal fun adaptiveLayerBounds(size: Int, zoom: Float = 1f): Rect {
+            val inset = adaptiveLayerInset(size, zoom)
+            return Rect(-inset, -inset, size + inset, size + inset)
+        }
+
+        /**
+         * Top-white and bottom-black alpha intensities for Glass's plate lighting as a function of [plateLum] (`0..1`).
+         * Coloured/dark plates get gentle top-to-bottom depth; bright white plates stay clean and luminous instead of
+         * turning dingy grey at the foot.
+         */
+        internal fun iosPlateLightAlphas(plateLum: Float): Pair<Float, Float> {
+            val t = ((plateLum - 0.65f) / (0.90f - 0.65f)).coerceIn(0f, 1f)
+            val whiteFactor = t * t * (3f - 2f * t)
+            val topWhite = 0.11f + (0.05f - 0.11f) * whiteFactor
+            val bottomBlack = 0.095f + (0.025f - 0.095f) * whiteFactor
+            return topWhite to bottomBlack
+        }
     }
 
     private val highlight: Bitmap = decode(R.drawable.oneui_emboss_highlight)
@@ -669,7 +787,7 @@ class IconFactory(private val context: Context) {
         val layers = blank(size)
         val c = Canvas(layers)
         if (d is AdaptiveIconDrawable) {
-            drawAdaptive(c, d, size, opaqueBase = false)
+            drawAdaptive(c, d, size, opaqueBase = false, allowSquareZoom = false)
         } else {
             drawCenteredFit(c, d, size)
         }
@@ -682,7 +800,7 @@ class IconFactory(private val context: Context) {
         var appBmp = blank(size)
         val appCanvas = Canvas(appBmp)
         if (src is AdaptiveIconDrawable) {
-            drawAdaptive(appCanvas, src, size, opaqueBase = false)
+            drawAdaptive(appCanvas, src, size, opaqueBase = false, allowSquareZoom = false)
             // Shape adaptive icons when unmasked or scaled down so full-bleed squares don't show harsh corners inside circular iconbacks.
             if (assets.mask == null || assets.scale < 0.95f) appBmp = clip(appBmp, size)
         } else {
@@ -802,8 +920,7 @@ class IconFactory(private val context: Context) {
     private fun monoGlyph(mono: Drawable, size: Int, tint: Int = Color.WHITE): Bitmap {
         val glyph = (mono.constantState?.newDrawable(context.resources)?.mutate() ?: mono.mutate()).apply { setTint(tint) }
         val layers = blank(size)
-        val inset = (size * 0.25f).roundToInt()
-        glyph.bounds = Rect(-inset, -inset, size + inset, size + inset)
+        glyph.bounds = adaptiveLayerBounds(size, squareZoom(glyph))
         glyph.draw(Canvas(layers))
         return clip(layers, size)
     }
@@ -1215,7 +1332,7 @@ class IconFactory(private val context: Context) {
         val s = 48
         val b = blank(s)
         val c = Canvas(b)
-        if (src is AdaptiveIconDrawable) drawAdaptive(c, src, s) else drawLegacy(c, src, s)
+        if (src is AdaptiveIconDrawable) drawAdaptive(c, src, s, allowSquareZoom = false) else drawLegacy(c, src, s)
         val px = IntArray(s * s)
         b.getPixels(px, 0, s, 0, 0, s, s)
         b.recycle()
@@ -1286,10 +1403,11 @@ class IconFactory(private val context: Context) {
         if (src is AdaptiveIconDrawable) {
             // per-pixel reference: the background layer on its own (handles gradient backgrounds)
             c.drawColor(Color.BLACK)
-            val inset = (size * 0.25f).roundToInt()
-            src.background?.let { it.bounds = Rect(-inset, -inset, size + inset, size + inset); it.draw(c) }
+            val zoom = squareZoom(src.foreground)
+            val bounds = adaptiveLayerBounds(size, zoom)
+            src.background?.let { it.bounds = bounds; it.draw(c) }
             layers.getPixels(bg, 0, size, 0, 0, size, size)
-            drawAdaptive(c, src, size)
+            drawAdaptive(c, src, size, zoomOverride = zoom)
             layers.getPixels(px, 0, size, 0, 0, size, size)
         } else {
             drawLegacy(c, src, size)
@@ -1394,9 +1512,8 @@ class IconFactory(private val context: Context) {
         val fg = IntArray(n)
         var brand = Color.BLACK
         var split = false
-        val inset = (size * 0.25f).roundToInt()
-        val layerBounds = Rect(-inset, -inset, size + inset, size + inset)
         if (src is AdaptiveIconDrawable && src.foreground != null) {
+            val layerBounds = adaptiveLayerBounds(size, squareZoom(src.foreground))
             src.background?.let { it.bounds = layerBounds; it.draw(c) }
             val bg = IntArray(n)
             work.getPixels(bg, 0, size, 0, 0, size, size)
@@ -1478,19 +1595,22 @@ class IconFactory(private val context: Context) {
         val layers = blank(size)
         val c = Canvas(layers)
         val game = isGame(pkg)
+        val plateLum: Float
         if (pkg in CHROME) {
             if (night) {
                 c.drawPaint(Paint().apply {
                     shader = android.graphics.LinearGradient(0f, 0f, 0f, s, IOS_DARK_TOP, IOS_DARK_BOTTOM, Shader.TileMode.CLAMP)
                 })
-                drawChromeLogo(c, s / 2f, s / 2f, s * CHROME_LOGO_FRACTION / 2f)
+                drawChromeLogo(c, s / 2f, s / 2f, s * chromeLogoFraction() / 2f)
+                plateLum = 0.15f
             } else if (IconShape.current == IconShape.CIRCLE) {
                 // under the Circle shape, zoomed in as Default draws it: the logo is the whole icon, no white plate.
                 // With Glass's finish, as for any app: the colours are the plate, lit from above; the white ring and the
                 // blue centre are the symbol on top of them, with its soft shadow
                 val r = s * reach(IconShape.CIRCLE)
                 drawChromeLogo(c, s / 2f, s / 2f, r)
-                c.drawPaint(iosLight(s))
+                plateLum = plateLuminance(layers)
+                c.drawPaint(iosLight(s, plateLum))
                 val glyph = blank(size)
                 Canvas(glyph).apply {
                     // (clipped, not DST_IN: a blend mode only reaches the pixels the circle itself covers)
@@ -1501,19 +1621,14 @@ class IconFactory(private val context: Context) {
                 c.drawBitmap(glyph, 0f, 0f, bitmapPaint)
                 glyph.recycle()
             } else {
-                // any other shape: the logo on its white plate with its grey ring, as Default draws it, with Glass's
-                // finish: the plate lit from above, the logo the symbol on it with its soft shadow
+                // clean luminous white glass plate, logo scaled for the active shape, soft lift shadow (no One UI grey ring)
                 c.drawColor(Color.WHITE)
-                c.drawPaint(iosLight(s))
-                val r = s * CHROME_LOGO_FRACTION / 2f
+                plateLum = 1f
+                c.drawPaint(iosLight(s, plateLum))
+                val r = s * chromeLogoFraction() / 2f
                 val glyph = blank(size)
-                Canvas(glyph).apply {
-                    drawChromeLogo(this, s / 2f, s / 2f, r)
-                    drawCircle(s / 2f, s / 2f, r + s * 0.007f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE; strokeWidth = s * 0.014f; color = 0x2E000000
-                    })
-                }
-                softShadow(c, glyph, size, 0.14f)
+                drawChromeLogo(Canvas(glyph), s / 2f, s / 2f, r)
+                softShadow(c, glyph, size, 0.10f)
                 c.drawBitmap(glyph, 0f, 0f, bitmapPaint)
                 glyph.recycle()
             }
@@ -1524,11 +1639,18 @@ class IconFactory(private val context: Context) {
                     shader = android.graphics.LinearGradient(0f, 0f, 0f, s, IOS_DARK_TOP, IOS_DARK_BOTTOM, Shader.TileMode.CLAMP)
                 })
                 iosDarkGlyph(c, glyph, size)
-            } else ownIcon(c, src, size)
+                plateLum = 0.15f
+            } else {
+                ownIcon(c, src, size)
+                plateLum = plateLuminance(layers)
+            }
         } else if (src is AdaptiveIconDrawable && !game) {
-            iosLayers(c, src, size)
-        } else ownIcon(c, src, size)
-        iosRim(c, size, if (night && !game) IOS_RIM_DARK else IOS_RIM_LIGHT, IOS_RIM_WIDTH)
+            plateLum = iosLayers(c, layers, src, size)
+        } else {
+            ownIcon(c, src, size)
+            plateLum = plateLuminance(layers)
+        }
+        iosRim(c, size, night && !game, plateLum)
         return clip(layers, size)
     }
 
@@ -2421,7 +2543,8 @@ class IconFactory(private val context: Context) {
         val glyph = blank(size)
         val g = Canvas(glyph)
         if (pkg in CHROME) {
-            drawChromeLogo(g, s / 2f, s / 2f, s * CLEAR_CHROME_RADIUS)
+            val r = if (IconShape.current == IconShape.SQUARE) s * chromeLogoFraction() / 2f else s * CLEAR_CHROME_RADIUS
+            drawChromeLogo(g, s / 2f, s / 2f, r)
             val px = IntArray(size * size)
             glyph.getPixels(px, 0, size, 0, 0, size, size)
             coolShiftRedSegment(px, size)
@@ -2429,7 +2552,8 @@ class IconFactory(private val context: Context) {
             return glyph
         }
         if (pkg in INSTAGRAM) {
-            drawInstagramGlyph(g, s / 2f, s / 2f, s * CLEAR_INSTAGRAM_SIZE)
+            val igSize = if (IconShape.current == IconShape.SQUARE) CLEAR_INSTAGRAM_SIZE * SQUARE_ZOOM_TARGET else CLEAR_INSTAGRAM_SIZE
+            drawInstagramGlyph(g, s / 2f, s / 2f, s * igSize)
             return glyph
         }
         if (pkg in CAMERA) {
@@ -2439,8 +2563,7 @@ class IconFactory(private val context: Context) {
         val d = src as? AdaptiveIconDrawable
         val fg = d?.foreground
         if (d != null && fg != null) {
-            val inset = (size * 0.25f).roundToInt()
-            val bounds = Rect(-inset, -inset, size + inset, size + inset)
+            val bounds = adaptiveLayerBounds(size, squareZoom(fg))
             fg.bounds = bounds
             fg.draw(g)
             val px = IntArray(size * size)
@@ -2636,34 +2759,42 @@ class IconFactory(private val context: Context) {
     private val reaches = java.util.concurrent.ConcurrentHashMap<String, Float>()
 
     /**
-     * Glass's light on a plate: about 10 % lighter at the top and 14 % darker at the foot than in the middle (measured
-     * on iOS's plates), over an icon [s] px tall.
+     * Glass's light on a plate: subtle top lift and bottom depth scaled by [plateLum] via [iosPlateLightAlphas],
+     * so coloured plates keep glass depth while white plates stay crisp and luminous instead of turning grey.
      */
-    private fun iosLight(s: Float) = Paint().apply {
-            shader = android.graphics.LinearGradient(0f, 0f, 0f, s, intArrayOf(0x1FFFFFFF, 0x00FFFFFF, 0x00000000, 0x24000000),
-                floatArrayOf(0f, 0.45f, 0.55f, 1f), Shader.TileMode.CLAMP)
-        }
+    private fun iosLight(s: Float, plateLum: Float) = Paint().apply {
+        val (topA, botA) = iosPlateLightAlphas(plateLum)
+        val topWhite = ((topA * 255).roundToInt().coerceIn(0, 255) shl 24) or 0x00FFFFFF
+        val botBlack = (botA * 255).roundToInt().coerceIn(0, 255) shl 24
+        shader = android.graphics.LinearGradient(
+            0f, 0f, 0f, s,
+            intArrayOf(topWhite, 0x00FFFFFF, 0x00000000, botBlack),
+            floatArrayOf(0f, 0.42f, 0.58f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+    }
 
     private fun ownIcon(c: Canvas, src: Drawable, size: Int) {
         if (src is AdaptiveIconDrawable) drawAdaptive(c, src, size) else drawLegacy(c, src, size)
     }
 
-    /** Glass in light mode: the background layer lit from above, the foreground's white parts fading toward its foot. */
-    private fun iosLayers(c: Canvas, d: AdaptiveIconDrawable, size: Int) {
+    /** Glass in light mode: background layer lit per its luminance, foreground gently zoomed on Square with subtle fade. */
+    private fun iosLayers(c: Canvas, layers: Bitmap, d: AdaptiveIconDrawable, size: Int): Float {
         val s = size.toFloat()
-        val inset = (size * 0.25f).roundToInt()
-        val bounds = Rect(-inset, -inset, size + inset, size + inset)
+        val bounds = adaptiveLayerBounds(size, squareZoom(d.foreground))
         c.drawColor(Color.BLACK)
         d.background?.let { it.bounds = bounds; it.draw(c) }
-        c.drawPaint(iosLight(s))
-        val fg = d.foreground ?: return
+        val plateLum = plateLuminance(layers)
+        c.drawPaint(iosLight(s, plateLum))
+        val fg = d.foreground ?: return plateLum
         val glyph = blank(size)
         fg.bounds = bounds
         fg.draw(Canvas(glyph))
         glassFade(glyph, IOS_FADE, whiteOnly = true)
-        softShadow(c, glyph, size, 0.14f)
+        softShadow(c, glyph, size, if (plateLum > 0.8f) 0.10f else 0.14f)
         c.drawBitmap(glyph, 0f, 0f, bitmapPaint)
         glyph.recycle()
+        return plateLum
     }
 
     /** iOS Dark's symbol: lit about 18 % at its top, about 42 % darker at its foot, over a crisp dark shadow. Recycles [glyph]. */
@@ -2736,29 +2867,60 @@ class IconFactory(private val context: Context) {
     }
 
     /**
-     * iOS's glass rim: white just inside the edge, about 1 pt, strongest at the top and faintest at the foot ([a]: top,
-     * sides, foot). Drawn on the shape's own edge; [clip] cuts away its outer half. Off with Icons › Icon contour.
+     * iOS 26's Liquid Glass rim: a crisp hairline specular reflection brightest at top-left and with a softer
+     * bounce at bottom-right, easing to quiet along top-right and bottom-left. On near-white plates where white
+     * glints vanish, a delicate hairline edge keeps the silhouette crisp without darkening the plate. Drawn on
+     * the shape's own edge; [clip] cuts away its outer half. Off with Icons › Icon contour.
      */
-    private fun iosRim(c: Canvas, size: Int, a: FloatArray, width: Float) {
+    private fun iosRim(c: Canvas, size: Int, night: Boolean, plateLum: Float) {
         if (!iconShine) return
         val s = size.toFloat()
-        fun white(x: Float) = ((x.coerceIn(0f, 1f) * 255).roundToInt() shl 24) or 0x00FFFFFF
+        fun argb(rgb: Int, x: Float) = ((x.coerceIn(0f, 1f) * 255).roundToInt() shl 24) or (rgb and 0x00FFFFFF)
+        val path = maskPath(s)
+        val rim = if (night) IOS_RIM_DARK else IOS_RIM_LIGHT
+        val whiteFactor = if (night) 0f else smooth(0.72f, 0.94f, plateLum)
+        if (whiteFactor > 0f) {
+            val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = s * IOS_RIM_WIDTH * 0.85f
+                shader = android.graphics.LinearGradient(
+                    0f, 0f, s, s,
+                    intArrayOf(
+                        argb(0x000000, 0.04f * whiteFactor),
+                        argb(0x000000, 0.11f * whiteFactor),
+                        argb(0x000000, 0.05f * whiteFactor),
+                    ),
+                    floatArrayOf(0f, 0.5f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            }
+            c.drawPath(path, edge)
+        }
         val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            shader = android.graphics.LinearGradient(0f, 0f, 0f, s,
-                intArrayOf(white(a[0]), white((a[0] + a[1]) / 2f), white(a[1]), white(a[2])), floatArrayOf(0f, 0.22f, 0.5f, 1f),
-                Shader.TileMode.CLAMP)
+            shader = android.graphics.LinearGradient(
+                0f, 0f, s, s,
+                intArrayOf(
+                    argb(0xFFFFFF, rim[0]),
+                    argb(0xFFFFFF, rim[1]),
+                    argb(0xFFFFFF, rim[2]),
+                    argb(0xFFFFFF, rim[1] * 0.85f),
+                    argb(0xFFFFFF, rim[3]),
+                ),
+                floatArrayOf(0f, 0.24f, 0.50f, 0.76f, 1f),
+                Shader.TileMode.CLAMP,
+            )
         }
-        val path = maskPath(s)
-        p.strokeWidth = s * width
+        p.strokeWidth = s * IOS_RIM_WIDTH
         c.drawPath(path, p)
-        p.strokeWidth = s * width * 0.5f
+        p.strokeWidth = s * IOS_RIM_WIDTH * 0.5f
         c.drawPath(path, p)
     }
 
     /**
      * Chrome as One UI shows it: the logo at [CHROME_LOGO_FRACTION] of a pure white plate with a thin grey ring
-     * around it (kept white in dark mode, no night dim), or on the dark plate for Dark icons. Drawn here, not from
+     * around it (kept white in dark mode, no night dim), or on the dark plate for Dark icons. Under [IconShape.SQUARE]
+     * the logo steps up to [CHROME_LOGO_SQUARE_FRACTION] without One UI's grey ring to match iOS. Drawn here, not from
      * Chrome's icon: versions put the logo in different layers at different sizes (one overflows the mask), so
      * shrinking the real icon came out blank or as a square crop.
      * Under the Circle shape the logo is the whole icon, as the Pixel Launcher shows it: no plate, no ring (a hair
@@ -2772,9 +2934,9 @@ class IconFactory(private val context: Context) {
             shader = android.graphics.LinearGradient(0f, 0f, 0f, size.toFloat(), DARK_TOP, DARK_BOTTOM, Shader.TileMode.CLAMP)
         }) else c.drawColor(Color.WHITE)
         val mid = size / 2f
-        val r = if (full) size * 0.495f else size * CHROME_LOGO_FRACTION / 2f
+        val r = if (full) size * 0.495f else size * chromeLogoFraction() / 2f
         drawChromeLogo(c, mid, mid, r)
-        if (!dark && !full) {
+        if (!dark && !full && IconShape.current != IconShape.SQUARE) {
             val w = size * 0.014f
             c.drawCircle(mid, mid, r + w / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE; strokeWidth = w; color = 0x2E000000
@@ -3135,11 +3297,60 @@ class IconFactory(private val context: Context) {
         return clip(layers, size)
     }
 
-    private fun drawAdaptive(c: Canvas, d: AdaptiveIconDrawable, size: Int, opaqueBase: Boolean = true) {
+    private fun chromeLogoFraction(): Float =
+        if (IconShape.current == IconShape.SQUARE) CHROME_LOGO_SQUARE_FRACTION else CHROME_LOGO_FRACTION
+
+    /**
+     * Optical zoom for an adaptive foreground under [IconShape.SQUARE] (`1f` for every other shape). Probes [fg]
+     * at [SQUARE_PROBE_SIZE] px without mutating its bounds permanently.
+     */
+    private fun squareZoom(fg: Drawable?): Float {
+        if (fg == null || IconShape.current != IconShape.SQUARE) return 1f
+        val s = SQUARE_PROBE_SIZE
+        val probe = blank(s)
+        val saved = fg.copyBounds()
+        fg.bounds = adaptiveLayerBounds(s, 1f)
+        fg.draw(Canvas(probe))
+        fg.bounds = saved
+        val px = IntArray(s * s)
+        probe.getPixels(px, 0, s, 0, 0, s, s)
+        probe.recycle()
+        return squareZoomFromPixels(px, s)
+    }
+
+    /** Average relative luminance (`0..1`) of a rendered plate bitmap, sampled on an 8×8 interior grid. */
+    private fun plateLuminance(b: Bitmap): Float {
+        val w = b.width
+        val h = b.height
+        if (w <= 0 || h <= 0) return 0.5f
+        var sum = 0f
+        var n = 0
+        for (gy in 1..8) {
+            val y = (h * gy / 9).coerceIn(0, h - 1)
+            for (gx in 1..8) {
+                val x = (w * gx / 9).coerceIn(0, w - 1)
+                val p = b.getPixel(x, y)
+                if (Color.alpha(p) < 128) continue
+                sum += luminance(p)
+                n++
+            }
+        }
+        return if (n > 0) sum / n else 0.5f
+    }
+
+    private fun drawAdaptive(
+        c: Canvas,
+        d: AdaptiveIconDrawable,
+        size: Int,
+        opaqueBase: Boolean = true,
+        allowSquareZoom: Boolean = true,
+        zoomOverride: Float? = null,
+    ) {
         if (opaqueBase) c.drawColor(Color.BLACK)
-        // AdaptiveIconDrawable layers are 1.5x the masked bounds (viewport 72/108, EXTRA_INSET 25 %).
-        val inset = (size * 0.25f).roundToInt()
-        val b = Rect(-inset, -inset, size + inset, size + inset)
+        // AdaptiveIconDrawable layers are 1.5x the masked bounds (viewport 72/108, EXTRA_INSET 25 %),
+        // gently zoomed around the centre under IconShape.SQUARE when the foreground has safe margin.
+        val zoom = zoomOverride ?: if (allowSquareZoom) squareZoom(d.foreground) else 1f
+        val b = adaptiveLayerBounds(size, zoom)
         d.background?.let { it.bounds = b; it.draw(c) }
         d.foreground?.let { it.bounds = b; it.draw(c) }
     }
@@ -3147,7 +3358,7 @@ class IconFactory(private val context: Context) {
     /**
      * SemAppIconSolution.getAppIconAlphaRelativeScaleForIconTray(): sample 8 points on a 192 grid; if all
      * are opaque (alpha > 26) and the icon is square → crop (full bleed); otherwise contain at 0.72 on a
-     * #FEFEFE tray.
+     * #FEFEFE tray (0.78 under Square so legacy icons match zoomed adaptive ones).
      */
     private fun drawLegacy(c: Canvas, d: Drawable, size: Int) {
         val iw = d.intrinsicWidth.takeIf { it > 0 } ?: size
@@ -3178,7 +3389,8 @@ class IconFactory(private val context: Context) {
             target.set(0f, 0f, size.toFloat(), size.toFloat())
         } else {
             c.drawColor(TRAY_COLOR)
-            val s = if (filled == 8) 0.68f else CONTAIN_SCALE
+            val squareShape = IconShape.current == IconShape.SQUARE
+            val s = if (filled == 8) (if (squareShape) 0.74f else 0.68f) else (if (squareShape) CONTAIN_SCALE_SQUARE else CONTAIN_SCALE)
             val cw = content.width().coerceAtLeast(1)
             val ch = content.height().coerceAtLeast(1)
             val fit = size * s / max(cw, ch)
