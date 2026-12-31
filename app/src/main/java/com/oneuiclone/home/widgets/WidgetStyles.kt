@@ -1,6 +1,8 @@
 package com.oneuiclone.home.widgets
 
 import android.content.Context
+import android.graphics.Color
+import androidx.core.graphics.ColorUtils
 
 /**
  * Per-widget and per-folder background style (long-press › Style), as One UI's widget settings: Original, or Blur
@@ -72,6 +74,22 @@ object WidgetStyles {
         if (saved == null) return null
         val fixed = fixedTransparency(theme)
         return if (fixed != null) Blur(fixed, null) else Blur(saved, icons)
+    }
+
+    /** The same layers as a hosted widget, composited into the built-in tile's background only.
+     * At full transparency just the Space tint remains on the glass. The foreground never fades. */
+    data class BuiltIn(val colors: WidgetPalette, val glass: Boolean, val iconTransparency: Int?)
+
+    fun builtIn(theme: Int, saved: Int?, icons: WidgetPalette?, systemNight: Boolean): BuiltIn {
+        val original = builtInOverride(theme, systemNight) ?: dark
+        val blur = blur(theme, saved, icons) ?: return BuiltIn(original, false, null)
+        val tint = blur.palette
+        val base = if (tint?.mode == THEME_LIGHT) light else original
+        val opacity = (100 - blur.transparency) * 255 / 100
+        val plate = ColorUtils.compositeColors(ColorUtils.setAlphaComponent(base.plate, opacity),
+            tint?.plate ?: Color.TRANSPARENT)
+        val colors = (tint ?: base).copy(plate = plate, bare = tint?.bare == true && opacity == 0)
+        return BuiltIn(colors, true, blur.transparency.takeIf { theme == THEME_ICONS })
     }
 
     /** Widgets shown Original and in their light version unless set otherwise (the user asked for Keep's to stay light). */

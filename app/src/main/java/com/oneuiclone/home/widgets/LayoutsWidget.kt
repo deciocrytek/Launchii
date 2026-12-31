@@ -212,7 +212,9 @@ object LayoutsWidget {
      * over to it and [onPick] gets its layout (or null for a free slot: make a new one).
      */
     @SuppressLint("ViewConstructor")
-    class TilesView(context: Context, private val frost: Int, ink: Int) : View(context) {
+    class TilesView(context: Context, frost: Int, ink: Int) : View(context) {
+        var frost = frost
+            set(value) { field = value; invalidate() }
         var glass: WidgetGlass? = null
             set(v) {
                 if (field === v) return

@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.view.MotionEvent
@@ -20,7 +21,12 @@ import kotlin.math.roundToInt
  * right; each half opens its own panel ([onTap]), which Home shrinks and fades behind. No name: the glyphs say it.
  */
 @SuppressLint("ViewConstructor")
-class QuickOpenPairView(context: Context, dp: DeviceProfile, private val frost: Int, private val ink: Int, private val rim: Int) : IconView(context, dp) {
+class QuickOpenPairView(context: Context, dp: DeviceProfile, frost: Int, private val ink: Int, private val rim: Int) : IconView(context, dp) {
+
+    private val tint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = frost }
+    var frost: Int
+        get() = tint.color
+        set(value) { tint.color = value; invalidate() }
 
     var onTap: ((QuickOpenWidget.Kind) -> Unit)? = null
     /** Touch down (true) and up (false), for Home's press ripple. */
@@ -70,7 +76,7 @@ class QuickOpenPairView(context: Context, dp: DeviceProfile, private val frost: 
         pillPath.reset()
         pillPath.addRoundRect(pill, pill.height() / 2f, pill.height() / 2f, Path.Direction.CW)
         val tw = pill.width().roundToInt(); val th = pill.height().roundToInt()
-        if (tile?.width != tw || tile?.height != th) tile = QuickOpenWidget.pairTile(tw, th, frost, ink, rim)
+        if (tile?.width != tw || tile?.height != th) tile = QuickOpenWidget.pairTile(tw, th, ink, rim)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -79,6 +85,7 @@ class QuickOpenPairView(context: Context, dp: DeviceProfile, private val frost: 
         // the glass in the pill's shape, then the pill itself (its see-through tint and glyphs)
         drawnAt.reset(); transformMatrixToGlobal(drawnAt)
         if (glassPaint.aim(glass, drawnAt, canvas.isHardwareAccelerated)) canvas.drawPath(pillPath, glassPaint.paint)
+        canvas.drawPath(pillPath, tint)
         canvas.drawBitmap(t, null, pill, null)
     }
 

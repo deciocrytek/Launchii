@@ -1333,18 +1333,10 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         for (item in m.items) {
             if (item is HomeItem.Widget) {
                 if (item.container != Container.WORKSPACE) continue
-                val quick = com.oneuiclone.home.widgets.QuickOpenWidget.kindOf(activity, item.provider)
-                val plain = if (item.provider.packageName == activity.packageName) WidgetStyles.builtInOverride(
-                    WidgetStyles.theme(activity, item.appWidgetId, item.provider.packageName), iconFactory.isNight()) else null
-                val colors = plain ?: widgetPalette
-                val hv = (if (item.provider == bubblesProvider) bubblesView(item, plain)
-                    else if (quick != null) quickOpenView(quick, plain)
-                    else if (item.provider == quickPairProvider) quickPairView(item.appWidgetId, colors)
-                    else if (item.provider == layoutsGridProvider) layoutTilesView(colors)
-                    else if (item.provider == layoutSwitchProvider) layoutSwitchView(colors)
-                    else widgets.createView(activity, item.appWidgetId, dp, item.sx, item.sy, widgetPalette)) ?: continue
+                val hv = builtInWidget(item)
+                    ?: widgets.createView(activity, item.appWidgetId, dp, item.sx, item.sy, widgetPalette) ?: continue
                 val wc = com.oneuiclone.home.ui.WidgetContainer(activity, item, hv, dp.widgetPaddingPx)
-                applyWidgetStyle(wc)
+                if (hv is com.oneuiclone.home.widgets.WidgetManager.RoundedWidgetView) applyWidgetStyle(wc)
                 applyWidgetAlign(wc)
                 wc.onLongPress = { showWidgetOptions(it) }
                 wc.onDragStart = { c, x, y ->
@@ -1460,23 +1452,20 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
      * following the icon style, Frosted glass included ([BubblesIconView]); it opens them in bubbles, or its
      * configuration while it has none.
      */
-    private fun bubblesView(item: HomeItem.Widget, plain: WidgetPalette?): IconView {
+    private fun bubblesView(item: HomeItem.Widget, style: WidgetStyles.BuiltIn): IconView {
         val bw = com.oneuiclone.home.widgets.BubblesWidget
         // This cascade lives on Home, independently of the Apps screen's icon choice.
         val apps = bw.apps(activity, item.appWidgetId).mapNotNull { repo?.get(it) }.take(bw.MAX)
-        val colors = plain ?: widgetPalette
+        val colors = style.colors
+        val plain = colors.takeIf { style.iconTransparency == null }
         val icons = apps.map { if (plain == null) it.icon else it.drawerIcon }
-        val minimal = colors?.bare == true
+        val minimal = plain == null && widgetPalette?.bare == true
         val stencil = plain == null && prefs.themedIcons && prefs.iconLook == IconFactory.LOOK_STENCIL
         val cascade = bubbleLayers[item.appWidgetId]?.takeIf {
             it.icons == icons && it.plate == plain?.plate && it.minimal == minimal && it.stencil == stencil
         } ?: BubbleLayers(icons, plain?.plate, minimal, stencil).also { bubbleLayers[item.appWidgetId] = it }
         return com.oneuiclone.home.ui.BubblesIconView(activity, dp).apply {
             layers = cascade.layers
-            if (layers.isEmpty()) {
-                icon = bw.emptyTile(dp.iconSizePx, widgetMask(), colors)
-                if (colors != null && !minimal) plateGlass = widgetGlass
-            } else if (plain != null || prefs.iconGlass || apps.any { it.needsPlateGlass }) plateGlass = widgetGlass
             containerShape = layers.isEmpty()
             label = activity.getString(R.string.bubbles_widget)
             contentDescription = label
@@ -1516,10 +1505,30 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             (prefs.iconLook == com.oneuiclone.home.icons.IconFactory.LOOK_IOS &&
                 com.oneuiclone.home.icons.IconFactory.lookNight(prefs.iconMode, iconFactory.isNight()))))
 
+    private fun builtInStyle(item: HomeItem.Widget): WidgetStyles.BuiltIn {
+        val pkg = item.provider.packageName
+        return WidgetStyles.builtIn(WidgetStyles.theme(activity, item.appWidgetId, pkg),
+            WidgetStyles.transparency(activity, item.appWidgetId, pkg), widgetPalette, iconFactory.isNight())
+    }
+
+    private fun builtInWidget(item: HomeItem.Widget): View? {
+        if (item.provider.packageName != activity.packageName) return null
+        val style = builtInStyle(item)
+        val quick = com.oneuiclone.home.widgets.QuickOpenWidget.kindOf(activity, item.provider)
+        if (item.provider == quickPairProvider) return quickPairView(item.appWidgetId, style)
+        if (item.provider == layoutsGridProvider) return layoutTilesView(style)
+        val tile = when {
+            item.provider == bubblesProvider -> bubblesView(item, style)
+            quick != null -> quickOpenView(quick)
+            item.provider == layoutSwitchProvider -> layoutSwitchView()
+            else -> return null
+        }
+        applyTileStyle(tile, quick, style)
+        return tile
+    }
+
     /** Single symbols follow plate-less themes. Multi-control widgets retain a subtle shared surface. */
-    private fun WidgetPalette?.homeTint(): Int = this?.plate ?: quickOpenFrost()
-    private fun WidgetPalette?.singleTileTint() = if (this?.bare == true) 0 else homeTint()
-    private fun WidgetPalette?.widgetInk() = this?.ink ?: android.graphics.Color.WHITE
+    private fun WidgetPalette.singleTileTint() = if (bare) 0 else plate
     private fun widgetMask() = com.oneuiclone.home.icons.IconShape.path(dp.iconSizePx.toFloat(),
         com.oneuiclone.home.icons.IconShape.container)
 
@@ -1542,24 +1551,22 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         (com.oneuiclone.home.icons.IconFactory.themeAccent(activity) and 0x00FFFFFF) or ((prefs.iconTintAlpha.coerceIn(0f, 1f) * 255).toInt() shl 24)
 
     /** A Bubble or Split widget's tile, in the folders' and widgets' shape. */
-    private fun quickOpenTile(kind: com.oneuiclone.home.widgets.QuickOpenWidget.Kind, plain: WidgetPalette?): android.graphics.Bitmap {
-        val colors = plain ?: widgetPalette
-        val styledSplit = plain == null && kind == com.oneuiclone.home.widgets.QuickOpenWidget.Kind.SPLIT
+    private fun quickOpenTile(kind: com.oneuiclone.home.widgets.QuickOpenWidget.Kind, style: WidgetStyles.BuiltIn): android.graphics.Bitmap {
+        val colors = style.colors
+        val styledSplit = style.iconTransparency == 100 && kind == com.oneuiclone.home.widgets.QuickOpenWidget.Kind.SPLIT
         return if (styledSplit &&
             prefs.themedIcons && prefs.iconLook == com.oneuiclone.home.icons.IconFactory.LOOK_CARBON)
             com.oneuiclone.home.icons.Carbon.split(activity, dp.iconSizePx)
         else if (styledSplit && prefs.neumorphStyle != null)
             com.oneuiclone.home.icons.Neumorph.split(prefs.neumorphStyle!!, dp.iconSizePx)
         else com.oneuiclone.home.widgets.QuickOpenWidget.tile(
-            kind, dp.iconSizePx, colors.singleTileTint(), mask = widgetMask(), ink = colors.widgetInk(), rim = colors?.rim ?: 0)
+            kind, dp.iconSizePx, colors.singleTileTint(), mask = widgetMask(), ink = colors.ink, rim = colors.rim)
     }
 
     /** The Bubble or Split widget on Home: its tile alone (no name), centred in its cell; a tap opens its panel ([openQuickOpen]). */
-    private fun quickOpenView(kind: com.oneuiclone.home.widgets.QuickOpenWidget.Kind, plain: WidgetPalette?): IconView =
+    private fun quickOpenView(kind: com.oneuiclone.home.widgets.QuickOpenWidget.Kind): IconView =
         IconView(activity, dp).apply {
-            icon = quickOpenTile(kind, plain)
             containerShape = true
-            if ((plain ?: widgetPalette)?.bare != true) plateGlass = widgetGlass
             label = com.oneuiclone.home.widgets.QuickOpenWidget.label(activity, kind)
             contentDescription = label
             showLabel = false                             // no name: the icon sits centred in its cell
@@ -1567,7 +1574,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             val icon = this
             setOnClickListener { openQuickOpen(kind, QuickOpenSource(
                 bounds = { Rect().also { icon.iconBoundsOnScreen(it) } },
-                look = { icon.displayedIcon() ?: quickOpenTile(kind, plain) },
+                look = { icon.displayedIcon() ?: requireNotNull(icon.icon) },
                 shadow = icon.outerShadow(),
                 // and its shadow
                 hole = { Rect().also { icon.iconBoundsOnScreen(it) }.apply { inset(-width() / 8, -height() / 8) } },
@@ -1585,9 +1592,9 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
     private val quickPairProvider by lazy { com.oneuiclone.home.widgets.QuickOpenWidget.pairProvider(activity) }
 
     /** The 2×1 Multi Bubble & Split widget on Home: one frosted pill, each half opening its own panel, which Home zooms out behind. */
-    private fun quickPairView(appWidgetId: Int, colors: WidgetPalette?): com.oneuiclone.home.ui.QuickOpenPairView =
-        com.oneuiclone.home.ui.QuickOpenPairView(activity, dp, colors.homeTint(), colors.widgetInk(), colors?.rim ?: 0).apply {
-            glass = widgetGlass
+    private fun quickPairView(appWidgetId: Int, style: WidgetStyles.BuiltIn): com.oneuiclone.home.ui.QuickOpenPairView =
+        com.oneuiclone.home.ui.QuickOpenPairView(activity, dp, style.colors.plate, style.colors.ink, style.colors.rim).apply {
+            if (style.glass) glass = widgetGlass
             centred = com.oneuiclone.home.widgets.QuickOpenWidget.pairCentred(activity, appWidgetId)
             label = ""
             contentDescription = activity.getString(R.string.quick_pair_widget)
@@ -1692,11 +1699,38 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
 
     /** The widget's saved style: Original, or Blur (its background faded by the transparency over [widgetGlass]). */
     private fun applyWidgetStyle(wc: com.oneuiclone.home.ui.WidgetContainer) {
-        val hv = wc.getChildAt(0) as? com.oneuiclone.home.widgets.WidgetManager.RoundedWidgetView ?: return
-        val styles = com.oneuiclone.home.widgets.WidgetStyles
-        val id = wc.item.appWidgetId
-        val pkg = wc.item.provider.packageName
-        hv.style(styles.blur(styles.theme(activity, id, pkg), styles.transparency(activity, id, pkg), widgetPalette), widgetGlass)
+        val child = wc.getChildAt(0)
+        val item = wc.item
+        if (child is com.oneuiclone.home.widgets.WidgetManager.RoundedWidgetView) {
+            val id = item.appWidgetId
+            val pkg = item.provider.packageName
+            child.style(WidgetStyles.blur(WidgetStyles.theme(activity, id, pkg),
+                WidgetStyles.transparency(activity, id, pkg), widgetPalette), widgetGlass)
+            return
+        }
+        // Slider previews update only this tile. Original/Blur and theme switches rebind the views.
+        val style = builtInStyle(item)
+        val colors = style.colors
+        when (child) {
+            is com.oneuiclone.home.ui.QuickOpenPairView -> child.frost = colors.plate
+            is com.oneuiclone.home.widgets.LayoutsWidget.TilesView -> child.frost = colors.plate
+            is IconView -> applyTileStyle(child, com.oneuiclone.home.widgets.QuickOpenWidget.kindOf(activity, item.provider), style)
+        }
+    }
+
+    private fun applyTileStyle(tile: IconView, quick: com.oneuiclone.home.widgets.QuickOpenWidget.Kind?, style: WidgetStyles.BuiltIn) {
+        val colors = style.colors
+        tile.plateGlass = widgetGlass.takeIf { style.glass && !colors.bare }
+        when {
+            tile is com.oneuiclone.home.ui.BubblesIconView -> {
+                if (tile.layers.isEmpty()) tile.icon = com.oneuiclone.home.widgets.BubblesWidget.emptyTile(dp.iconSizePx, widgetMask(), colors)
+                val t = style.iconTransparency ?: 100
+                tile.setBacking(colors.plate, .12f * (100 - t) / 100f)
+            }
+            quick != null -> tile.icon = quickOpenTile(quick, style)
+            else -> tile.icon = com.oneuiclone.home.widgets.LayoutsWidget.tile(com.oneuiclone.home.model.Layouts.active(activity).symbol,
+                dp.iconSizePx, colors.singleTileTint(), widgetMask(), colors.ink)
+        }
     }
 
     /** Widget long-press › Align with icons / Centre in row: with Home labels off the icons are centred, so is it. */
@@ -1732,13 +1766,6 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             body.addView(group)
         }
 
-        // Only hosted RemoteViews have a provider background to replace with Blur.
-        if (wc.getChildAt(0) !is com.oneuiclone.home.widgets.WidgetManager.RoundedWidgetView) {
-            val body = styleBody()
-            addThemes(body) {}
-            showStyleDialog("Widget style", wc, body)
-            return
-        }
         saveWidgetDiagnostics(activity, backdropHandler, wc)
         // a Theme change re-creates the widget's views, so changes go to whichever container shows it now
         val current = { widgetContainer(id) ?: wc }
@@ -4649,8 +4676,9 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
     }
 
     /** The 2×2: a tile per layout; a tap switches Home, a free slot makes a new layout. */
-    private fun layoutTilesView(colors: WidgetPalette?): View = com.oneuiclone.home.widgets.LayoutsWidget.TilesView(activity, colors.homeTint(), colors.widgetInk()).apply {
-        glass = widgetGlass
+    private fun layoutTilesView(style: WidgetStyles.BuiltIn): View = com.oneuiclone.home.widgets.LayoutsWidget.TilesView(
+        activity, style.colors.plate, style.colors.ink).apply {
+        if (style.glass) glass = widgetGlass
         onPress = { ev, down ->
             if (down) { cancelUnlockSettle(); schedulePressRipple({ homeSiblings() }, ev.rawX, ev.rawY) }
             else cancelPressRipple(settle = ev.actionMasked == MotionEvent.ACTION_CANCEL)
@@ -4660,13 +4688,10 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
     }
 
     /** The 1×1: the layout in use's symbol on a frosted plate (no name, like Split); a tap lists the layouts. */
-    private fun layoutSwitchView(colors: WidgetPalette?): IconView {
+    private fun layoutSwitchView(): IconView {
         val active = com.oneuiclone.home.model.Layouts.active(activity)
         return IconView(activity, dp).apply {
-            icon = com.oneuiclone.home.widgets.LayoutsWidget.tile(active.symbol, dp.iconSizePx, colors.singleTileTint(),
-                widgetMask(), colors.widgetInk())
             containerShape = true
-            if (colors?.bare != true) plateGlass = widgetGlass
             label = active.name
             contentDescription = "Space: ${active.name}"
             showLabel = false

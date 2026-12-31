@@ -48,6 +48,34 @@ class WidgetPaletteTest {
         }
     }
 
+    @Test fun builtInBlurFadesTheBackgroundButKeepsTheSpaceTintAndForeground() {
+        val icons = WidgetPalette(0x55331199, Color.WHITE, Color.YELLOW)
+        fun style(saved: Int?) = WidgetStyles.builtIn(WidgetStyles.THEME_ICONS, saved, icons, false)
+        assertFalse(style(null).glass)
+        assertTrue(style(0).glass)
+        assertEquals(255, Color.alpha(style(0).colors.plate))
+        assertTrue(Color.alpha(style(50).colors.plate) in 86..254)
+        assertEquals(icons, style(100).colors)
+        for (t in listOf(0, 50, 100)) assertEquals(icons.ink, style(t).colors.ink)
+        assertEquals(Color.TRANSPARENT, WidgetStyles.builtIn(WidgetStyles.THEME_ICONS, 100, null, false).colors.plate)
+    }
+
+    @Test fun builtInPlainThemesRemoveTheOriginalPlateOnlyWhenBlurIsSelected() {
+        val icons = WidgetPalette(Color.RED, Color.WHITE, Color.YELLOW)
+        for (theme in listOf(WidgetStyles.THEME_LIGHT, WidgetStyles.THEME_DARK, WidgetStyles.THEME_AUTO)) {
+            for (night in listOf(false, true)) {
+                val original = WidgetStyles.builtIn(theme, null, icons, night)
+                val blurred = WidgetStyles.builtIn(theme, 23, icons, night)
+                assertFalse(original.glass)
+                assertTrue(Color.alpha(original.colors.plate) > 0)
+                assertTrue(blurred.glass)
+                assertEquals(Color.TRANSPARENT, blurred.colors.plate)
+                assertEquals(original.colors.ink, blurred.colors.ink)
+                assertNull(blurred.iconTransparency)
+            }
+        }
+    }
+
     @Test fun bubblesKeepAppArtworkInsideTheSelectedFrame() {
         val icon = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
         for (mode in listOf(WidgetStyles.THEME_LIGHT, WidgetStyles.THEME_DARK)) {

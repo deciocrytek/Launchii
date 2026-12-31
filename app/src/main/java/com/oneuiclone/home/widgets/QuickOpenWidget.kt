@@ -102,15 +102,10 @@ object QuickOpenWidget {
     /** The frosted tint's opacity when the icons aren't see-through themselves. */
     private const val FROST_ALPHA = 0.45f
 
-    /**
-     * The 2×1 widget's pill ([w] × [h] px): fully rounded, Multi Bubble's glyph
-     * on the left half and Split's on the right, a hairline between them. Frosted ([frost], over glass the view draws
-     * under it) on Launchii's Home; dark elsewhere.
-     */
-    fun pairTile(w: Int, h: Int, frost: Int, ink: Int, rim: Int): Bitmap {
+    /** Cached foreground only. The view draws the adjustable tint underneath. */
+    fun pairTile(w: Int, h: Int, ink: Int, rim: Int): Bitmap {
         val out = Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         val c = Canvas(out)
-        drawPairPlate(c, w, h, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = frost })
         if (rim != 0) drawPairPlate(c, w, h, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE; strokeWidth = (h / 65f).coerceAtLeast(1f); color = rim
         })

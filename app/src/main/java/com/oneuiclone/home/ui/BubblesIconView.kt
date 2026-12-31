@@ -32,6 +32,16 @@ class BubblesIconView(context: Context, dp: DeviceProfile) : IconView(context, d
     var layers: List<BubblesWidget.Layer> = emptyList()
         set(v) { field = v; invalidate() }
 
+    /** Leave the cached app artwork intact while the widget's backing changes. */
+    private val backing = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var backingInset = 0f
+
+    fun setBacking(color: Int, inset: Float) {
+        backing.color = color
+        backingInset = inset
+        invalidate()
+    }
+
     private val glassPaint = GlassPaint()
     private val toWindow = Matrix()
     private val aim = Matrix()
@@ -52,12 +62,14 @@ class BubblesIconView(context: Context, dp: DeviceProfile) : IconView(context, d
         BubblesWidget.draw(canvas, layers, s, if (g == null) null else { r ->
             val k = r.width() / s
             aim.set(toWindow); aim.preTranslate(r.left, r.top); aim.preScale(k, k)
-            if (glassPaint.aim(g, aim, canvas.isHardwareAccelerated)) {
-                canvas.save()
-                canvas.translate(r.left, r.top); canvas.scale(k, k)
-                canvas.drawPath(mask!!, glassPaint.paint)
-                canvas.restore()
-            }
+            canvas.save()
+            canvas.translate(r.left, r.top); canvas.scale(k, k)
+            if (glassPaint.aim(g, aim, canvas.isHardwareAccelerated)) canvas.drawPath(mask!!, glassPaint.paint)
+            if (backingInset > 0f) canvas.drawPath(mask!!, backing)
+            canvas.restore()
+            // The cascade gives us a fresh destination rect for each app on each draw.
+            val inset = r.width() * backingInset
+            r.inset(inset, inset)
         }, if (opening == null) null else { i -> hop(i, now) })
         opening?.let { drawFeedback(canvas, it, s, now) }
         canvas.restore()
