@@ -14,6 +14,7 @@ import com.oneuiclone.home.model.Layouts
 import com.oneuiclone.home.settings.IconThemeActivity
 import com.oneuiclone.home.settings.Prefs
 import com.oneuiclone.home.ui.WidgetGlass
+import com.oneuiclone.home.widgets.BubblesWidget
 import com.oneuiclone.home.widgets.WidgetManager
 import com.oneuiclone.home.widgets.WidgetPalette
 import com.oneuiclone.home.widgets.WidgetStyles
@@ -27,6 +28,37 @@ class WidgetPaletteTest {
         val prefs = Prefs.readOnly(context.getSharedPreferences("home_settings", Context.MODE_PRIVATE),
             mapOf(*overrides), Layouts.ICON_KEYS)
         return WidgetPalette.from(context, prefs, systemNight = false)
+    }
+
+    @Test fun builtInThemesAreIndependentAndResetWhenRemoved() {
+        val first = -901
+        val second = -902
+        fun choice(id: Int) = WidgetStyles.theme(context, id, context.packageName)
+        try {
+            WidgetStyles.setTheme(context, first, WidgetStyles.THEME_LIGHT)
+            WidgetStyles.setTheme(context, second, WidgetStyles.THEME_DARK)
+            assertEquals(WidgetStyles.THEME_LIGHT, choice(first))
+            assertEquals(WidgetStyles.THEME_DARK, choice(second))
+            WidgetStyles.clear(context, first)
+            assertEquals(WidgetStyles.THEME_ICONS, choice(first))
+            assertEquals(WidgetStyles.THEME_DARK, choice(second))
+        } finally {
+            WidgetStyles.clear(context, first)
+            WidgetStyles.clear(context, second)
+        }
+    }
+
+    @Test fun bubblesKeepAppArtworkInsideTheSelectedFrame() {
+        val icon = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        for (mode in listOf(WidgetStyles.THEME_LIGHT, WidgetStyles.THEME_DARK)) {
+            val colors = requireNotNull(WidgetStyles.builtInOverride(mode, systemNight = false))
+            assertEquals(mode, colors.mode)
+            val framed = BubblesWidget.framedIcon(icon, colors.plate)
+            assertEquals(Color.RED, framed.getPixel(50, 50))
+            assertEquals(Color.alpha(colors.plate), Color.alpha(framed.getPixel(50, 6)))
+            assertEquals(mode == WidgetStyles.THEME_LIGHT, Color.red(framed.getPixel(50, 6)) > 128)
+            assertEquals(Color.RED, icon.getPixel(50, 6))
+        }
     }
 
     @Test fun builtInStylesHaveDistinctWidgetPalettesAndDefaultResets() {

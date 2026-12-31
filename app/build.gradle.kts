@@ -17,8 +17,8 @@ android {
         applicationId = "app.launchii"
         minSdk = 33
         targetSdk = 36
-        versionCode = 405
-        versionName = "0.405"
+        versionCode = 406
+        versionName = "0.406"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

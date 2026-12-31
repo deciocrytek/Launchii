@@ -153,6 +153,20 @@ object BubblesWidget {
         if (cutting) c.restore()
     }
 
+    /** Keep the app recognisable inside a light or dark plate, even for a fully opaque app icon. */
+    fun framedIcon(icon: Bitmap, plate: Int): Bitmap {
+        val size = icon.width
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { color = plate }
+        val inset = size * .12f
+        Canvas(out).apply {
+            drawPath(IconFactory.maskPath(size.toFloat()), paint)
+            paint.alpha = 255
+            drawBitmap(icon, null, android.graphics.RectF(inset, inset, size - inset, size - inset), paint)
+        }
+        return out
+    }
+
     /** The widget before any app is chosen: a white icon (in [mask], other launchers' icon shape) with two bubbles on it. */
     fun emptyTile(size: Int, mask: android.graphics.Path = IconFactory.maskPath(size.toFloat()), palette: WidgetPalette? = null): Bitmap {
         val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)

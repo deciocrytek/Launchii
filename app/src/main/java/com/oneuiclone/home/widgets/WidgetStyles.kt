@@ -50,6 +50,18 @@ object WidgetStyles {
     const val THEME_LIGHT = 1
     const val THEME_DARK = 2
 
+    // Home draws its own widgets directly, so Android cannot select day/night resources for them.
+    // A null override preserves the Space's complete icon treatment, including custom Split artwork.
+    private val light = WidgetPalette(0xe6faf9ff.toInt(), 0xff25252d.toInt(), 0xff25252d.toInt())
+    private val dark = WidgetPalette(0xe622222a.toInt(), 0xfffaf9ff.toInt(), 0xfffaf9ff.toInt())
+
+    fun builtInOverride(theme: Int, systemNight: Boolean): WidgetPalette? = when (theme) {
+        THEME_AUTO -> if (systemNight) dark else light
+        THEME_LIGHT -> light
+        THEME_DARK -> dark
+        else -> null
+    }
+
     /** Only Icons uses the adjustable background and the Space's colours. */
     fun fixedTransparency(theme: Int): Int? = if (theme == THEME_ICONS) null else 100
 
