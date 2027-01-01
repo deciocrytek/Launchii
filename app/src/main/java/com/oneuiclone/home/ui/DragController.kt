@@ -116,7 +116,7 @@ class DragController(
     private var shownKey: String? = null
     private var pendingKey: String? = null
     private var reorderPending: Runnable? = null
-    /** Size of the dragged icon (a large folder's Liquid Crystal pane is taller than it is wide). */
+    /** Size of the dragged icon. */
     private var dragSize = 0
     private var dragHeight = 0
     /** Free-cell dots and the landing outline (design opinion 9), under the drag view. */
@@ -755,9 +755,8 @@ class DragController(
     private fun intoFolder(folder: FolderIconView, dv: DragView, rank: Int, made: MergeIcon?, plateFrom: Float) {
         dragView = null
         cleanup()
-        val large = folder as? LargeFolderIconView
-        // the preview slot an app at [r] shows in, -1 if none (large folders show 4 apps per page)
-        fun slotOf(r: Int) = large?.slotFor(r) ?: folder.slotOfRank(r)
+        // Include the small overflow previews when animating a drop.
+        fun slotOf(r: Int) = folder.slotOfRank(r)
         fun ownSlot(r: Int) = slotOf(r) >= 0
         folder.hiddenPreviews = listOfNotNull(rank.takeIf { ownSlot(it) }?.let { slotOf(it) }, if (made != null) 0 else null).toSet()
         folder.folderBgScale = plateFrom

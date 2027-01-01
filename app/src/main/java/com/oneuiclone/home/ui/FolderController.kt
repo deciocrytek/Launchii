@@ -201,11 +201,6 @@ class FolderController(
         p.measure(View.MeasureSpec.makeMeasureSpec(dp.widthPx, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(dp.heightPx, View.MeasureSpec.EXACTLY))
         p.layout(0, 0, dp.widthPx, dp.heightPx)
-        // Large folder opened from page 2+: start on the page showing those apps so they fly cleanly in place
-        val largeStart = (icon as? LargeFolderIconView)?.pageStartIndex ?: 0
-        if (!placeholder && largeStart > 0 && p.itemsPerPage > 0) {
-            p.setPageImmediate(largeStart / p.itemsPerPage)
-        }
         // The last frame still shows Home without the card: that's the glass's backdrop.
         if (p.isPopup && !p.hasFolderGlass) backdrop?.invoke(p.trayRect) { if (panel === p) p.setBackdrop(it) }
         runAnimation(open = true)
@@ -558,13 +553,10 @@ class FolderController(
         val previewRect = RectF()
         // (Icons › Folder icons › Pixel: the four in the preview fly to their places; the rest come with the card)
         val inFolder = p.gridIcons().filter { it !== p.placeholder }
-        val pageStart = large?.pageStartIndex ?: 0
-        val visible = if (large != null) minOf(LargeFolderIconView.PER_PAGE, (inFolder.size - pageStart).coerceAtLeast(0))
-            else minOf(icon.previewSlots, inFolder.size)
+        val visible = minOf(icon.previewSlots, inFolder.size)
         val activePage = p.currentPage
         (0 until visible).forEach { slot ->
-            // (Pixel's preview shows the folder's top-left 2×2, not its first four; large folder flies its active page)
-            val target = inFolder.getOrNull(if (large != null) pageStart + slot else icon.rankInSlot(slot)) ?: return@forEach
+            val target = inFolder.getOrNull(icon.rankInSlot(slot)) ?: return@forEach
             if (p.pageOf(target) != activePage) return@forEach
             icon.childRect(slot, previewRect)
             previewRect.offset(iconRect.left.toFloat(), iconRect.top.toFloat())
@@ -743,8 +735,7 @@ class FolderController(
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             path.reset()
             if (src is LargeFolderIconView) {
-                val r = src.paneRadiusPx
-                path.addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), r, r, android.graphics.Path.Direction.CW)
+                LargeFolderIconView.buildOneUiSuperRectPath(path, w.toFloat(), h.toFloat(), src.paneRadiusPx)
                 return
             }
             com.oneuiclone.home.icons.IconShape.path(w.toFloat(), com.oneuiclone.home.icons.IconShape.container).let { path.set(it) }

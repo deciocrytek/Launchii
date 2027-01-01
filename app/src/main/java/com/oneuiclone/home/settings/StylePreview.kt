@@ -470,7 +470,6 @@ class StylePreview(private val activity: Activity) {
             is HomeItem.Folder -> {
                 val content = l.folders[item.id].orEmpty().mapNotNull { k -> made[k]?.let { it.first to k } }
                 (if (item.large) LargeFolderIconView(activity, dp).apply {
-                    folderId = item.id
                     apps = content.map { it.first to it.second }
                     if (needsGlass(look)) plateGlass = this@StylePreview.glass
                     hasCustomTint = item.color != 0

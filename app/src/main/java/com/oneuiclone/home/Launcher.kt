@@ -1900,9 +1900,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             val content = model!!.appsInFolder(item.id).mapNotNull { r.get(it.key) }
             com.oneuiclone.home.ui.LargeFolderIconView(activity, dp).apply {
                 this.item = item
-                folderId = item.id
                 label = item.title
-                // Full-size regular Home icons inside the Liquid Crystal Pane (with their own glass plates)
                 apps = content.map { it.icon to it }
                 if (prefs.iconGlass || content.any { it.needsPlateGlass }) plateGlass = widgetGlass
                 if (item.color != 0) bgColor = item.color
