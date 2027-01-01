@@ -107,4 +107,12 @@ class LargeFolderLayoutTest {
             assertTrue(mb[2] - mb[0] > 0f)
         }
     }
+
+    @Test
+    fun cornerRadiusIsConcentricWithInnerSquaredIcons() {
+        val m = fourColMetrics()
+        val expected = m.iconSide * com.oneuiclone.home.icons.IconShape.SQUARE_CORNER_RATIO + m.pad
+        assertEquals(expected, m.cornerRadius, 0.01f)
+        assertEquals(m.side * LargeFolderLayout.CORNER_RATIO, m.cornerRadius, 0.01f)
+    }
 }

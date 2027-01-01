@@ -725,8 +725,13 @@ class FolderController(
      */
     private class FolderBgCopy(context: Context, private val src: FolderIconView) : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = src.bgColor
-            alpha = (android.graphics.Color.alpha(src.bgColor) * src.fillOpacity).toInt()
+            if (src is LargeFolderIconView) {
+                color = (src.bgColor and 0x00FFFFFF) or 0xFF000000.toInt()
+                alpha = if (src.hasCustomTint) (104 * src.fillOpacity).toInt().coerceIn(0, 255) else 0
+            } else {
+                color = src.bgColor
+                alpha = (android.graphics.Color.alpha(src.bgColor) * src.fillOpacity).toInt()
+            }
         }
         private val glass = src.glass
         private val glassPaint = GlassPaint()
@@ -735,7 +740,7 @@ class FolderController(
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             path.reset()
             if (src is LargeFolderIconView) {
-                LargeFolderIconView.buildOneUiSuperRectPath(path, w.toFloat(), h.toFloat(), src.paneRadiusPx)
+                LargeFolderIconView.buildContainerPath(path, w.toFloat(), h.toFloat(), src.paneRadiusPx)
                 return
             }
             com.oneuiclone.home.icons.IconShape.path(w.toFloat(), com.oneuiclone.home.icons.IconShape.container).let { path.set(it) }
@@ -750,7 +755,7 @@ class FolderController(
         override fun onDraw(canvas: Canvas) {
             toWindow.reset(); transformMatrixToGlobal(toWindow)
             if (glassPaint.aim(glass, toWindow)) canvas.drawPath(path, glassPaint.paint)
-            canvas.drawPath(path, paint)
+            if (paint.alpha > 0) canvas.drawPath(path, paint)
         }
     }
 }
@@ -988,7 +993,8 @@ class FolderPanel(
                     revealFrom.right + (view.width - revealFrom.right) * f, revealFrom.bottom + (view.height - revealFrom.bottom) * f)
                 if (revealLargeRadius >= 0f) {
                     val r = revealLargeRadius + (dp.dp(28f) - revealLargeRadius) * f
-                    roundedShape(revealPath, revealRect, r, FolderController.CIRCLE_K, FolderController.CIRCLE_K)
+                    LargeFolderIconView.buildContainerPath(revealPath, revealRect.width(), revealRect.height(), r)
+                    revealPath.offset(revealRect.left, revealRect.top)
                 } else {
                     // (the folder's shape: Icons › Keep folders and widgets squircle keeps it One UI's)
                     val shape = com.oneuiclone.home.icons.IconShape.container

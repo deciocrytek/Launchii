@@ -65,7 +65,8 @@ object IconShape {
      * Square uses the 0.403 continuous corner. At equal visible widths, a radius of 7/27 of the side
      * tracks the iOS 26 and 27 Icon Composer outlines to within a pixel at 1024 px.
      */
-    internal const val SQUARE_CORNER = 98f * 7f / 27f
+    const val SQUARE_CORNER_RATIO = 7f / 27f
+    internal const val SQUARE_CORNER = 98f * SQUARE_CORNER_RATIO
     /**
      * One continuous corner, in units of the radius: (back along the side coming in, along the side going out),
      * the points of UIBezierPath(roundedRect:cornerRadius:)'s corner, made symmetric about the diagonal. The curve
@@ -133,6 +134,32 @@ object IconShape {
 
     /** The narrowest shape (Cookie, its pinched sides) holds a square 61 % of its size; a little to spare. */
     private const val COVER = 1.75f
+
+    /**
+     * Builds a continuous rounded-rectangle path using [IOS_CORNER] in `0..[w]` × `0..[h]` with corner [radius]
+     * (clamped so adjacent continuous corners never overlap).
+     */
+    fun continuousRoundedRect(out: Path, w: Float, h: Float, radius: Float) {
+        out.reset()
+        val r = radius.coerceIn(0f, minOf(w, h) / (2f * IOS_CORNER[0]))
+        val k = IOS_CORNER
+        fun corner(cx: Float, cy: Float, ix: Float, iy: Float, ox: Float, oy: Float) {
+            fun x(i: Int) = cx + (k[i] * ix + k[i + 1] * ox) * r
+            fun y(i: Int) = cy + (k[i] * iy + k[i + 1] * oy) * r
+            out.lineTo(x(0), y(0))
+            out.cubicTo(x(2), y(2), x(4), y(4), x(6), y(6))
+            out.lineTo(x(8), y(8))
+            out.cubicTo(x(10), y(10), x(12), y(12), x(14), y(14))
+            out.lineTo(x(16), y(16))
+            out.cubicTo(x(18), y(18), x(20), y(20), x(22), y(22))
+        }
+        out.moveTo(w / 2f, 0f)
+        corner(w, 0f, -1f, 0f, 0f, 1f)
+        corner(w, h, 0f, -1f, -1f, 0f)
+        corner(0f, h, 1f, 0f, 0f, -1f)
+        corner(0f, 0f, 0f, 1f, 1f, 0f)
+        out.close()
+    }
 
     private fun roundedSquare() = Path().apply {
         val r = SQUARE_CORNER

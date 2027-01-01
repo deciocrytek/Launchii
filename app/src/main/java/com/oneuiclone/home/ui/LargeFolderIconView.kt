@@ -5,14 +5,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Shader
 import com.oneuiclone.home.device.DeviceProfile
 import com.oneuiclone.home.icons.IconShape
 import com.oneuiclone.home.model.AppInfo
@@ -20,8 +17,9 @@ import com.oneuiclone.home.model.AppKey
 import kotlin.math.roundToInt
 
 /**
- * Pure geometry and slot-mapping rules for the 2×2 enlarged folder (3×3 One UI Satin Glow layout).
- * Kept free of Android framework calls so it can be verified directly by JVM unit tests.
+ * Pure geometry and slot-mapping rules for the 2×2 enlarged folder (3×3 grid inside a concentric
+ * continuous-Square container). Kept free of Android framework calls so it can be verified directly
+ * by JVM unit tests.
  */
 object LargeFolderLayout {
     const val GRID = 3
@@ -33,7 +31,9 @@ object LargeFolderLayout {
     // Keep the 420px design's 124px center spacing while shrinking just the icons by 5%.
     const val ICON_RATIO = 110f * 0.95f / 420f
     const val GAP_RATIO = 124f / 420f - ICON_RATIO
-    const val CORNER_RATIO = 72f / 420f
+    const val PAD_RATIO = (1f - GRID * ICON_RATIO - (GRID - 1) * GAP_RATIO) / 2f
+    /** Concentric continuous-Square corner radius: inner squared icon corner radius + outer padding. */
+    const val CORNER_RATIO = ICON_RATIO * IconShape.SQUARE_CORNER_RATIO + PAD_RATIO
 
     /** Mini-cluster (slot 8) inner padding and gap as shares of a single 3×3 slot's side. */
     const val MINI_PAD_RATIO = 0.12f
@@ -98,7 +98,7 @@ object LargeFolderLayout {
             side = side,
             left = left,
             top = top,
-            cornerRadius = side * CORNER_RATIO,
+            cornerRadius = iconSide * IconShape.SQUARE_CORNER_RATIO + pad,
             iconSide = iconSide,
             gap = gap,
             pad = pad,
@@ -147,36 +147,23 @@ object LargeFolderLayout {
 }
 
 /**
- * Large (2×2) folder — One UI Full-Cell Satin Glow (3×3 grid inside an oversized 2×2 square):
- *  - Generous square One UI continuous superrect container that expands cleanly past the raw 2-icon
- *    width while preserving a tidy gutter to neighboring icons and aligning its label with Row 1 labels.
- *  - Heavy frosted wallpaper blur ([WidgetGlass.bitmap]) layered with a subtle top-left satin sheen and
- *    delicate directional rim (or the user's chosen folder tint/transparency).
+ * Large (2×2) folder — 3×3 grid inside an oversized 2×2 square:
+ *  - Continuous-Square container matching Launchii's Square icon curvature with concentric corner radius
+ *    (inner squared icon radius + outer padding), expanding cleanly past the raw 2-icon width while
+ *    preserving a tidy gutter to neighboring icons and aligning its label with Row 1 labels.
+ *  - Pure 100%-transparent widget blur ([WidgetGlass.bitmap]) with no outline or white sheen, plus optional
+ *    user-chosen custom folder tint.
  *  - Displays up to 9 directly tappable apps in a 3×3 grid. When the folder holds more than 9 apps,
- *    slots 0..7 launch directly and slot 8 shows a frosted One UI 2×2 mini-cluster of the next 4 apps
+ *    slots 0..7 launch directly and slot 8 shows a frosted 2×2 mini-cluster of the next 4 apps
  *    that opens the full folder on tap.
  */
 @SuppressLint("ViewConstructor")
 class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(context, dp) {
 
     companion object {
-        /** Builds a smooth One UI continuous rounded-rectangle (superrect) path in 0..[w] × 0..[h]. */
-        fun buildOneUiSuperRectPath(out: Path, w: Float, h: Float, radius: Float) {
-            out.reset()
-            val r = radius.coerceAtMost(minOf(w, h) / 2f)
-            val k = r * 0.56f
-            val t = (r * 1.16f).coerceAtMost(minOf(w, h) / 2f)
-            val c1 = t - k
-            out.moveTo(t, 0f)
-            out.lineTo(w - t, 0f)
-            out.cubicTo(w - c1, 0f, w, c1, w, t)
-            out.lineTo(w, h - t)
-            out.cubicTo(w, h - c1, w - c1, h, w - t, h)
-            out.lineTo(t, h)
-            out.cubicTo(c1, h, 0f, h - c1, 0f, h - t)
-            out.lineTo(0f, t)
-            out.cubicTo(0f, c1, c1, 0f, t, 0f)
-            out.close()
+        /** Builds the enlarged folder's continuous-Square rounded-rectangle path in `0..[w]` × `0..[h]`. */
+        fun buildContainerPath(out: Path, w: Float, h: Float, radius: Float) {
+            IconShape.continuousRoundedRect(out, w, h, radius)
         }
     }
 
@@ -192,7 +179,7 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
     var hiddenSlot = -1
         set(v) { if (field != v) { field = v; invalidate() } }
 
-    /** Whether the folder explicitly has a custom user-chosen tint colour (vs default satin frost). */
+    /** Whether the folder explicitly has a custom user-chosen tint colour (vs transparent widget glass). */
     var hasCustomTint = false
         set(v) { if (field != v) { field = v; invalidate() } }
 
@@ -302,14 +289,13 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
         return out
     }
 
-    // ---- One UI Satin Glow Rendering ----
+    // ---- Transparent Widget Glass Rendering ----
 
     private val slot = RectF()
     private val miniSlot = RectF()
     private val paneClipPath = Path()
-    private val rimInsetPath = Path()
     private val miniTilePath = Path()
-    private val satinGlassPaint = GlassPaint()
+    private val paneGlassPaint = GlassPaint()
     private val slotGlassPaint = GlassPaint()
     private val drawnAt = Matrix()
     private val glassAt = Matrix()
@@ -318,70 +304,15 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
     private var slotPathSize = -1
     private var slotPathShape = ""
 
-    private val satinWashPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val satinSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val satinRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val outerHairlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = 0x1A000000
-    }
     private val tintFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val miniTileFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val miniTileRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-
-    private var shaderSide = -1f
-    private var shaderLight = false
+    private val miniTileRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = dp.dp(0.95f)
+    }
 
     private fun effectiveDarkText(): Boolean =
         (if (GlassPaint.overrideActive) GlassPaint.overrideDarkText else null) ?: darkText
-
-    private fun ensureSatinShaders(side: Float, lightWallpaper: Boolean) {
-        if (shaderSide == side && shaderLight == lightWallpaper) return
-        shaderSide = side
-        shaderLight = lightWallpaper
-
-        satinWashPaint.shader = if (lightWallpaper) {
-            LinearGradient(
-                0f, 0f, side, side,
-                intArrayOf(0x78FFFFFF, 0x56FFFFFF, 0x64FFFFFF),
-                floatArrayOf(0f, 0.52f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-        } else {
-            LinearGradient(
-                0f, 0f, side, side,
-                intArrayOf(0x36FFFFFF, 0x1CFFFFFF, 0x2CFFFFFF),
-                floatArrayOf(0f, 0.52f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-        }
-
-        satinSheenPaint.shader = RadialGradient(
-            side * 0.24f, side * 0.10f, side * 0.68f,
-            intArrayOf(if (lightWallpaper) 0x38FFFFFF else 0x2CFFFFFF, 0x00FFFFFF),
-            floatArrayOf(0f, 1f),
-            Shader.TileMode.CLAMP,
-        )
-
-        satinRimPaint.strokeWidth = dp.dp(1.1f)
-        satinRimPaint.shader = if (lightWallpaper) {
-            LinearGradient(
-                0f, 0f, side, side,
-                intArrayOf(0xCCFFFFFF.toInt(), 0x52FFFFFF, 0x8AFFFFFF.toInt()),
-                floatArrayOf(0f, 0.48f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-        } else {
-            LinearGradient(
-                0f, 0f, side, side,
-                intArrayOf(0x66FFFFFF, 0x22FFFFFF, 0x42FFFFFF),
-                floatArrayOf(0f, 0.48f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-        }
-        outerHairlinePaint.strokeWidth = dp.dp(0.75f)
-        miniTileRimPaint.strokeWidth = dp.dp(0.95f)
-    }
 
     private fun ensureSlotPath(sz: Int) {
         if (slotPathSize != sz || slotPathShape != IconShape.current) {
@@ -395,67 +326,35 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
         val m = metrics()
         val side = m.side
         val r = m.cornerRadius
-        val lightWallpaper = effectiveDarkText()
-        ensureSatinShaders(side, lightWallpaper)
 
         canvas.save()
         if (folderBgScale != 1f) canvas.scale(folderBgScale, folderBgScale, side / 2f, side / 2f)
 
-        buildOneUiSuperRectPath(paneClipPath, side, side, r)
+        buildContainerPath(paneClipPath, side, side, r)
 
         drawnAt.reset(); transformMatrixToGlobal(drawnAt)
         val at = glassFixed
         if (at != null) glassAt.set(at) else { glassAt.set(drawnAt); glassAt.preTranslate(left.toFloat(), top.toFloat()) }
 
-        // 1. Heavy One UI frosted wallpaper backdrop (wallpaper colors glow softly through)
-        val hasGlass = satinGlassPaint.aim(glass ?: plateGlass, glassAt, canvas.isHardwareAccelerated)
+        // 1. Standard 100%-transparent widget blur (WidgetGlass.bitmap), with no white wash or outline.
+        val hasGlass = paneGlassPaint.aim(glass ?: plateGlass, glassAt, canvas.isHardwareAccelerated)
         if (hasGlass) {
-            satinGlassPaint.paint.alpha = (255 * containerAlpha).toInt()
-            canvas.drawPath(paneClipPath, satinGlassPaint.paint)
-        } else {
-            tintFillPaint.color = if (lightWallpaper) 0xA8FFFFFF.toInt() else 0x54262030
+            paneGlassPaint.paint.alpha = (255 * containerAlpha).toInt()
+            canvas.drawPath(paneClipPath, paneGlassPaint.paint)
+        } else if (!hasCustomTint) {
+            // Subtle fallback when wallpaper pixels are unavailable (e.g. third-party live wallpaper).
+            tintFillPaint.color = if (effectiveDarkText()) 0x33FFFFFF else 0x28FFFFFF
             tintFillPaint.alpha = (Color.alpha(tintFillPaint.color) * containerAlpha).toInt()
             canvas.drawPath(paneClipPath, tintFillPaint)
         }
 
-        // 2. Satin frosted wash or custom/override folder tint
-        val overrideTint = if (GlassPaint.overrideActive && GlassPaint.overrideFolderTint != 0 && !hasCustomTint && glass != null) {
-            GlassPaint.overrideFolderTint
-        } else 0
-
-        canvas.save()
-        canvas.clipPath(paneClipPath)
-        if (overrideTint != 0) {
-            tintFillPaint.color = overrideTint
-            tintFillPaint.alpha = (Color.alpha(overrideTint) * containerAlpha * fillOpacity).toInt()
-            canvas.drawRect(0f, 0f, side, side, tintFillPaint)
-        } else if (hasCustomTint) {
+        // 2. Optional user-chosen custom folder colour tint.
+        if (hasCustomTint) {
             tintFillPaint.color = (bgColor and 0x00FFFFFF) or 0xFF000000.toInt()
             val baseAlpha = if (hasGlass) 104 else Color.alpha(bgColor)
             tintFillPaint.alpha = (baseAlpha * containerAlpha * fillOpacity).toInt().coerceIn(0, 255)
-            canvas.drawRect(0f, 0f, side, side, tintFillPaint)
-        } else {
-            val washOpacity = (0.35f + 0.65f * fillOpacity).coerceIn(0f, 1f)
-            satinWashPaint.alpha = (255 * containerAlpha * washOpacity).toInt()
-            canvas.drawRect(0f, 0f, side, side, satinWashPaint)
+            canvas.drawPath(paneClipPath, tintFillPaint)
         }
-
-        // Soft top-left satin sheen
-        satinSheenPaint.alpha = (255 * containerAlpha).toInt()
-        canvas.drawRect(0f, 0f, side, side, satinSheenPaint)
-        canvas.restore()
-
-        // 3. Subtle outer contrast hairline + delicate directional satin rim
-        outerHairlinePaint.alpha = (0x1A * containerAlpha).toInt()
-        canvas.drawPath(paneClipPath, outerHairlinePaint)
-
-        val inset = satinRimPaint.strokeWidth / 2f
-        buildOneUiSuperRectPath(rimInsetPath, (side - inset * 2f).coerceAtLeast(1f), (side - inset * 2f).coerceAtLeast(1f), (r - inset).coerceAtLeast(0f))
-        canvas.save()
-        canvas.translate(inset, inset)
-        satinRimPaint.alpha = (255 * containerAlpha).toInt()
-        canvas.drawPath(rimInsetPath, satinRimPaint)
-        canvas.restore()
 
         canvas.restore()
     }
