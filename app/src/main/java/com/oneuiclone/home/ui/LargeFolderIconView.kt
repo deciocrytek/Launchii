@@ -15,6 +15,8 @@ import android.graphics.RectF
 import android.graphics.Shader
 import com.oneuiclone.home.device.DeviceProfile
 import com.oneuiclone.home.icons.IconShape
+import com.oneuiclone.home.model.AppInfo
+import com.oneuiclone.home.model.AppKey
 import kotlin.math.roundToInt
 
 /**
@@ -259,13 +261,19 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
     /** Direct slot (0..8) showing app [index], or -1 if it sits inside the 9th-slot mini-cluster or beyond. */
     fun slotFor(index: Int): Int = if (index in 0 until directSlotCount) index else -1
 
+    fun slotForKey(key: AppKey): Int = slotFor(apps.indexOfFirst { (_, app) ->
+        (app as? AppInfo)?.key == key || app == key
+    })
+
     /** Direct slot [i] in pane/icon coordinates. */
     fun slotRect(i: Int, out: Rect) { childRect(i, slot); slot.round(out) }
 
-    /** Direct slot [i]'s icon as drawn (including its glass plate if active), for close landing surfaces. */
+    /** Direct slot [i]'s icon as drawn (including its glass plate if active), for opening and closing animations. */
     fun slotBitmap(i: Int): Bitmap? {
         if (i !in 0 until directSlotCount) return null
         val bmp = apps.getOrNull(i)?.first ?: return null
+        // Keep the full resolution when the card grows. Only glass needs a composited snapshot.
+        if (plateGlass == null) return bmp
         val m = metrics()
         val sz = m.iconSide.roundToInt().coerceAtLeast(1)
         val out = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)

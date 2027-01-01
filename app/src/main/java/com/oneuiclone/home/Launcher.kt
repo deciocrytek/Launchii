@@ -32,6 +32,7 @@ import com.oneuiclone.home.ui.BackgroundController
 import com.oneuiclone.home.ui.CellLayout
 import com.oneuiclone.home.ui.FolderIconView
 import com.oneuiclone.home.ui.HomeSearchButton
+import com.oneuiclone.home.ui.IconSource
 import com.oneuiclone.home.ui.IconView
 import com.oneuiclone.home.ui.LargeFolderIconView
 import com.oneuiclone.home.ui.PageIndicator
@@ -582,6 +583,9 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
     private var armX = 0f
     private var armY = 0f
     private var lastLaunchedApp: AppInfo? = null
+    // The task can report an alias and Home can rebind while away. Re-resolve the actual slot on return.
+    private data class FolderLaunch(val folderId: Long, val key: AppKey)
+    private var lastFolderLaunch: FolderLaunch? = null
     /** The widget the last app was opened from, and the packages its window may report (Launcher3's launch cookie). */
     private class WidgetLaunch(val appWidgetId: Int, val packages: Set<String>)
     private var lastWidgetLaunch: WidgetLaunch? = null
@@ -2308,11 +2312,10 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
     }
 
     private fun start(v: IconView, app: AppInfo, largeSlot: Int = -1) {
-        val bounds = Rect()
-        val part = if (largeSlot >= 0 && v is LargeFolderIconView) Rect().also { v.slotRect(largeSlot, it) } else null
-        v.iconBoundsOnScreen(bounds, part)
+        val source = IconSource(v, largeSlot)
+        val bounds = source.bounds()
         usage.launched(app.key)
-        open(app.label.toString(), app, "Can't open ${app.label}", v) { launcherApps.startMainActivity(app.key.component, app.user, bounds, it) }
+        open(app.label.toString(), app, "Can't open ${app.label}", source) { launcherApps.startMainActivity(app.key.component, app.user, bounds, it) }
     }
 
     /** Quick options › Bubble; the first time, setup instead (notification permission, then bubble settings). */
@@ -2769,7 +2772,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
      * most [LAUNCH_WAIT_MS]); the close itself is the system's and can't be sped up. While it waits, Home only
      * shrinks part of the way, and the rest of the zoom plays from the start, in step with the app fading in.
      */
-    private fun open(label: String, app: AppInfo?, failure: String, icon: IconView? = null,
+    private fun open(label: String, app: AppInfo?, failure: String, icon: IconSource? = null,
                      widget: View? = null, widgetApp: AppInfo? = null, start: (android.os.Bundle?) -> Unit) {
         // Settle an ending Space swap immediately so it cannot reset homeLayer scale or ghost over the opening card.
         if (homeSwapAnim?.isRunning == true) homeSwapAnim?.end()
@@ -2839,6 +2842,9 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             (pacing.learnedCoverMs?.let { " [learned ${it}ms -> dur ${pacing.cardDurMs}ms]" } ?: " [first/safe]") +
             (if (warm) " [warm]" else "") +
             if (effect != null) " ($effect)" else if (zoomIn) " (${prefs.launchCardStyle.name.lowercase()})" else if (alone) " (android alone)" else "")
+        lastFolderLaunch = if (icon != null && icon.slot >= 0 && app != null) {
+            icon.view.item?.let { FolderLaunch(it.id, app.key) }
+        } else null
         launched(app) {
             // a held Zoom In or wallpaper-drawn launch just waits with its card or effect up, like a slow app
             if (effect != null && icon != null) effectOpen(icon, app!!, effect, look!!.color)
@@ -3001,7 +3007,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
 
     private var launchCard: com.oneuiclone.home.ui.LaunchCard? = null
     /** The tapped icon, hidden while the card stands in for it. */
-    private var cardIcon: IconView? = null
+    private var cardIcon: IconSource? = null
     /** The tapped widget view, hidden while the card morphs its captured snapshot into the app. */
     private var cardWidget: View? = null
     /** Home layer whose translationY / alpha was animated by Magnetic Shelf or Polaroid Frame. */
@@ -3073,23 +3079,22 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         return cold
     }
 
-    private fun zoomIn(v: IconView, app: AppInfo, splash: com.oneuiclone.home.icons.SplashLook.Look, warm: Boolean = false, cardDurMs: Long? = null) {
-        val icon = Rect()
-        v.iconBoundsOnScreen(icon)
+    private fun zoomIn(source: IconSource, app: AppInfo, splash: com.oneuiclone.home.icons.SplashLook.Look, warm: Boolean = false, cardDurMs: Long? = null) {
+        val themedHomeIcon = source.bitmap === app.icon && app.icon !== app.drawerIcon
         // a see-through (glass) icon: the card comes in half see-through too, so it grows out of the glass
-        val glass = v.plateGlass != null && v.icon === app.icon && app.icon !== app.drawerIcon
+        val glass = source.view.plateGlass != null && themedHomeIcon
         // a Minimal or plate-less icon has no plate: the card starts invisible behind the silhouette and fills in as it grows
         val minimal = prefs.themedIcons && (prefs.minimalIcons ||
             prefs.iconLook == com.oneuiclone.home.icons.IconFactory.LOOK_MINIMAL_COLOUR ||
             prefs.iconLook == com.oneuiclone.home.icons.IconFactory.LOOK_QUIET_CURRENT) &&
-            v.icon === app.icon && app.icon !== app.drawerIcon
+            themedHomeIcon
         // a dark icon: the card starts as its dark plate
-        val dark = prefs.darkIcons && v.icon === app.icon && app.icon !== app.drawerIcon
+        val dark = prefs.darkIcons && themedHomeIcon
         // a Dot, Prism or Stencil icon: the card starts as its plate
-        val look = prefs.themedIcons && prefs.iconLook.isNotEmpty() && v.icon === app.icon && app.icon !== app.drawerIcon
+        val look = prefs.themedIcons && prefs.iconLook.isNotEmpty() && themedHomeIcon
         // a plain Themed icon (not Frosted, Minimal or a look): the card starts as its theme-colour plate and fills in
         val themed = prefs.themedIcons && !prefs.glassIcons && !prefs.minimalIcons && !prefs.darkIcons && prefs.iconLook.isEmpty() &&
-            v.icon === app.icon && app.icon !== app.drawerIcon
+            themedHomeIcon
         val fromAlpha = when {
             minimal -> com.oneuiclone.home.ui.LaunchCard.MINIMAL_FROM_ALPHA
             themed -> com.oneuiclone.home.ui.LaunchCard.THEMED_FROM_ALPHA
@@ -3104,7 +3109,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             glass -> com.oneuiclone.home.ui.LaunchCard.GLASS_FROM_ALPHA
             else -> 1f
         }
-        zoomIn(icon, v.displayedIcon(), app, splash.color, v, fromAlpha,
+        zoomIn(source.bounds(), source.displayedIcon(), app, splash.color, source, fromAlpha,
             when {
                 dark -> com.oneuiclone.home.icons.IconFactory.DARK_PLATE
                 themed -> com.oneuiclone.home.icons.IconFactory.themeAccent(activity)
@@ -3183,10 +3188,10 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
     }
 
     /**
-     * The Zoom In / card open from [from] (screen coordinates). [v]: the tapped icon, hidden while the card stands in
+     * The Zoom In / card open from [from] (screen coordinates). [source]: the tapped icon, hidden while the card stands in
      * for it; [widgetView]/[widgetCapture]: the tapped widget, hidden while its captured snapshot morphs into the app.
      */
-    private fun zoomIn(from: Rect, iconBitmap: android.graphics.Bitmap?, app: AppInfo, splashColor: Int, v: IconView?,
+    private fun zoomIn(from: Rect, iconBitmap: android.graphics.Bitmap?, app: AppInfo, splashColor: Int, source: IconSource?,
                        fromAlpha: Float = 1f, fromColor: Int? = null, warm: Boolean = false, splashIconBg: Int? = null,
                        cardDurMs: Long? = null,
                        widgetView: View? = null,
@@ -3195,7 +3200,8 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
                        widgetFullW: Float = 0f, widgetFullH: Float = 0f,
                        widgetCropLeft: Float = 0f, widgetCropTop: Float = 0f) {
         // tapped again while its card was still shrinking back: the new card carries on from there, no restart
-        val old = launchCard?.takeIf { it.retracting && v != null && cardIcon === v }
+        val v = source?.view
+        val old = launchCard?.takeIf { it.retracting && source != null && cardIcon == source }
         dropLaunchCard(fade = false)
         val content = openContent()
         val icon = Rect(from)
@@ -3271,8 +3277,8 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             if (old != null) ", picked up while shrinking back at %.2f".format(old.progress) else "")
         root.addView(card, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         launchCard = card
-        v?.iconVisible = false
-        cardIcon = v
+        source?.setHidden(true)
+        cardIcon = source
         if (widgetView != null && widgetCapture != null) {
             widgetView.visibility = View.INVISIBLE
             cardWidget = widgetView
@@ -3591,7 +3597,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         if (fade) endSheetWallpaper()
         cardAnim?.cancel()
         cardAnim = null
-        cardIcon?.takeIf { contractTarget?.view !== it }?.iconVisible = true
+        cardIcon?.takeUnless { iconSurface != null && contractTarget?.source == it }?.setHidden(false)
         cardIcon = null
         cardWidget?.visibility = View.VISIBLE
         cardWidget = null
@@ -3635,7 +3641,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
     /** The layer a wallpaper-drawn open faded out (given back its opacity once the app covers it), or null. */
     private var effectContent: View? = null
     /** Shutter's tapped icon, hidden while the wallpaper's copy of it slides to the middle. */
-    private var effectIcon: IconView? = null
+    private var effectIcon: IconSource? = null
     /** Whether the status and navigation bars go dark-on-light over the effect (Shutter on a light splash). */
     private var effectBarsLight = false
     private val effectTimeout = Runnable {
@@ -3660,10 +3666,8 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         com.oneuiclone.home.ui.LiveWallpaper.Kind.SHEET -> EffectHome(SHEET_MET_HOME_SCALE, SHEET_MET_HOME_MS, Easing.STANDARD, 0, 0)
     }
 
-    private fun effectOpen(v: IconView, app: AppInfo, kind: com.oneuiclone.home.ui.LiveWallpaper.Kind, splash: Int) {
-        val r = Rect()
-        v.iconBoundsOnScreen(r)
-        effectOpen(r, v.icon ?: app.drawerIcon, kind, splash, app, v)
+    private fun effectOpen(source: IconSource, app: AppInfo, kind: com.oneuiclone.home.ui.LiveWallpaper.Kind, splash: Int) {
+        effectOpen(source.bounds(), source.bitmap ?: app.drawerIcon, kind, splash, app, source)
     }
 
     /** From a widget: the effect starts at the widget's middle, in the colours of the app that owns it. */
@@ -3683,10 +3687,10 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
      * opacity (and Shutter's icon) back in onStop, out of sight.
      */
     private fun effectOpen(from: Rect, icon: android.graphics.Bitmap, kind: com.oneuiclone.home.ui.LiveWallpaper.Kind, splash: Int,
-                           app: AppInfo, v: IconView?) {
+                           app: AppInfo, source: IconSource?) {
         dropLaunchCard(fade = false)
         val content = openContent()
-        val shadow = v?.outerShadow()?.let { com.oneuiclone.home.icons.Neumorph.OuterShadow(it.style, it.shape, it.size) }
+        val shadow = source?.view?.outerShadow()?.let { com.oneuiclone.home.icons.Neumorph.OuterShadow(it.style, it.shape, it.size) }
         val e = com.oneuiclone.home.ui.LiveWallpaper.OpenEffect(kind, icon, from.exactCenterX(), from.exactCenterY(),
             from.width().toFloat(), android.os.SystemClock.uptimeMillis(), splash, shadow)
         com.oneuiclone.home.ui.LiveWallpaper.startEffect(e)
@@ -3702,8 +3706,8 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             kind == com.oneuiclone.home.ui.LiveWallpaper.Kind.SILK_BLOOM
         if (hasIcon) {
             // the wallpaper's copy of the icon slides/glides to the middle, then becomes the full icon in its splash circle
-            v?.iconVisible = false
-            effectIcon = v
+            source?.setHidden(true)
+            effectIcon = source
             val loadAt = android.os.SystemClock.uptimeMillis()
             splashLook.loadSplashIcon(app.activityInfo) { si ->
                 AnimLog.log("open effect: splash icon (${if (si.fromTheme) "theme" else "launcher"}) after ${android.os.SystemClock.uptimeMillis() - loadAt}ms")
@@ -3758,7 +3762,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         root.removeCallbacks(effectTimeout)
         com.oneuiclone.home.ui.LiveWallpaper.endEffect()
         root.removeCallbacks(effectBars)
-        effectIcon?.iconVisible = true
+        effectIcon?.setHidden(false)
         effectIcon = null
         val content = effectContent ?: return
         effectContent = null
@@ -3785,6 +3789,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         openArrival = null
         pendingReturnAnim = false
         lastLaunchedApp = null
+        lastFolderLaunch = null
         if (!retractLaunchCard("didn't start")) dropLaunchCard(fade = true)
         endEffect(animate = true)
         animateContentScale(openContent(), 1f, OPEN_ZOOM_MS, Easing.CUBIC_OUT)
@@ -3949,6 +3954,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             !activity.isChangingConfigurations) {   // recreated (new wallpaper colours): Home stays on screen
             pendingReturnAnim = true
             lastLaunchedApp = null
+            lastFolderLaunch = null
             lastWidgetLaunch = null
             AnimLog.log("stopped without a launch: return animation armed")
         }
@@ -3994,7 +4000,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         }
         dropLaunchCard(fade = false)
         // Home is out of sight: its layer is opaque again for the close (the wallpaper drops its effect once hidden)
-        effectIcon?.let { it.iconVisible = true; effectIcon = null }
+        effectIcon?.let { it.setHidden(false); effectIcon = null }
         effectContent?.let { root.removeCallbacks(effectTimeout); root.removeCallbacks(effectBars); it.animate().cancel(); it.alpha = 1f; effectContent = null; applyTextMode() }
     }
 
@@ -4315,7 +4321,13 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         if (!drop) {
             val r = Rect()
             if (landing != null) landing.boundsOnScreen(r) else r.set(0, 0, root.width, root.height)
-            returnRipple = Runnable { returnRipple = null; ripple.pulse(homeSiblings(), r.exactCenterX(), r.exactCenterY()) }
+            // Keep the landing slot still while the surrounding icons ripple.
+            val anchor = landing?.view as? LargeFolderIconView
+            returnRipple = Runnable {
+                returnRipple = null
+                val siblings = homeSiblings()
+                ripple.pulse(if (anchor == null) siblings else siblings - anchor, r.exactCenterX(), r.exactCenterY())
+            }
                 .also { root.postDelayed(it, 120) }
         }
         lastLaunchedApp = null
@@ -4415,21 +4427,20 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         private val widget get() = (view as? com.oneuiclone.home.ui.WidgetContainer)?.getChildAt(0)
         val isWidget get() = widget != null
 
-        /** The slot in icon coordinates; null for the whole icon. */
-        fun part(): Rect? = if (slot < 0) null else Rect().also { (view as LargeFolderIconView).slotRect(slot, it) }
+        val source = (view as? IconView)?.let { IconSource(it, slot) }
 
         /** The landing rect in Home layer coordinates. */
         fun rect(): Rect {
             widget?.let { w -> return Rect(0, 0, w.width, w.height).also { homeLayer.offsetDescendantRectToMyCoords(w, it) } }
             val icon = view as IconView
-            val r = part() ?: Rect(0, 0, icon.iconSizePx(), icon.iconHeightPx())
+            val r = source?.part() ?: Rect(0, 0, icon.iconSizePx(), icon.iconHeightPx())
             r.offset(icon.iconLeft(), icon.iconTop())
             homeLayer.offsetDescendantRectToMyCoords(icon, r)
             return r
         }
 
         fun boundsOnScreen(out: Rect) {
-            val w = widget ?: return (view as IconView).iconBoundsOnScreen(out, part())
+            val w = widget ?: return (view as IconView).iconBoundsOnScreen(out, source?.part())
             val loc = IntArray(2); w.getLocationOnScreen(loc)
             out.set(loc[0], loc[1], loc[0] + (w.width * homeLayer.scaleX).toInt(), loc[1] + (w.height * homeLayer.scaleY).toInt())
         }
@@ -4442,21 +4453,16 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
 
         /** What an icon's landing surface shows, drawn to fill it. */
         fun snapshot(): ((android.graphics.Canvas) -> Unit)? {
-            val bmp = when (view) {
-                is LargeFolderIconView -> view.slotBitmap(slot)
-                is FolderIconView -> view.renderIcon(rectAtRest())
-                else -> (view as IconView).displayedIcon()
-            } ?: return null
+            val wholeFolder = view is FolderIconView && slot < 0
+            val bmp = if (wholeFolder) (view as FolderIconView).renderIcon(rectAtRest())
+                else source?.displayedIcon() ?: return null
             val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-            if (view is FolderIconView) return { c -> c.drawBitmap(bmp, null, Rect(0, 0, c.width, c.height), paint) }
+            if (wholeFolder) return { c -> c.drawBitmap(bmp, null, Rect(0, 0, c.width, c.height), paint) }
             val shaped = com.oneuiclone.home.icons.ShapedIcon()          // the Pixel 10's white corners (0.181)
             return { c -> shaped.draw(c, bmp, Rect(0, 0, c.width, c.height), paint) }
         }
 
-        fun setHidden(hidden: Boolean) {
-            if (view is LargeFolderIconView) view.hiddenSlot = if (hidden) slot else -1
-            else (view as IconView).iconVisible = !hidden
-        }
+        fun setHidden(hidden: Boolean) { source?.setHidden(hidden) }
     }
 
     /** The widget [launch] came from, if it's on the current page. */
@@ -4487,17 +4493,22 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             .sortedByDescending { it.key.component == component }
         fun onScreen(it: HomeItem) =
             it.container == Container.HOTSEAT || (it.container == Container.WORKSPACE && it.screen == workspace.currentPage)
+        fun folderTarget(a: HomeItem.App): CloseTarget? {
+            if (a.container != Container.FOLDER) return null
+            val folder = m.items.firstOrNull { it is HomeItem.Folder && it.id == a.folderId && onScreen(it) } ?: return null
+            val view = findView(folder) ?: return null
+            if (view !is LargeFolderIconView) return CloseTarget(view)
+            val slot = view.slotForKey(a.key)
+            return if (slot >= 0) CloseTarget(view, slot) else null
+        }
+        // A direct tap in a large folder wins over duplicates in the dock or elsewhere on this page.
+        if (!folders.isOpen) lastFolderLaunch?.let { origin ->
+            apps.firstOrNull { it.folderId == origin.folderId && it.key == origin.key }
+                ?.let { folderTarget(it) }?.let { return it }
+        }
         apps.firstOrNull { onScreen(it) }?.let { return CloseTarget(findView(it) ?: return null) }
         if (folders.isOpen) return null
-        for (a in apps) {
-            if (a.container != Container.FOLDER) continue
-            val folder = m.items.firstOrNull { it is HomeItem.Folder && it.id == a.folderId && onScreen(it) } ?: continue
-            val view = findView(folder) ?: continue
-            if (view !is LargeFolderIconView) return CloseTarget(view)
-            val slot = view.slotFor(view.apps.indexOfFirst { (it.second as? AppInfo)?.key == a.key })
-            if (slot >= 0) return CloseTarget(view, slot)
-        }
-        return null
+        return apps.firstNotNullOfOrNull { folderTarget(it) }
     }
 
     /**
