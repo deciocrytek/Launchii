@@ -428,6 +428,13 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
                 folders.openForDrop(view, folder, its.mapNotNull { r.get(it.key) } + app, its + dragged)
             }
         },
+        openFolderAfterDrop = { view, folder ->
+            val m = model; val r = repo
+            if (m != null && r != null && view.isAttachedToWindow && !folders.isOpen) {
+                val its = m.appsInFolder(folder.id).filter { r.get(it.key) != null }
+                if (its.isNotEmpty()) folders.open(view, folder, its.mapNotNull { r.get(it.key) }, its)
+            }
+        },
     ).also { it.glass = widgetGlass }
     private var popup: com.oneuiclone.home.ui.QuickOptionPopup? = null
     // ---- Undo after a removal (0.263, design opinion 2) ----

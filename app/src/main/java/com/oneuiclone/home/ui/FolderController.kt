@@ -103,6 +103,20 @@ class FolderController(
                 if (x == ox && y == oy) return maxOf(1, x) to maxOf(1, y)
             }
         }
+
+        /**
+         * Starting scale and unscaled reveal size `(startScale, largeW, largeH)` for a pop-up folder morphing
+         * from a [LargeFolderIconView] of size `[srcW]×[srcH]` into a card of size `[trayW]×[trayH]`.
+         * Using `maxOf(srcW/trayW, srcH/trayH)` guarantees `largeW <= trayW` and `largeH <= trayH` so the
+         * frame-0 reveal never clamps or snaps narrower/shorter than the closed enlarged folder.
+         */
+        internal fun largePopupRevealStart(srcW: Float, srcH: Float, trayW: Float, trayH: Float): Triple<Float, Float, Float> {
+            val s = maxOf(srcW / trayW.coerceAtLeast(1f), srcH / trayH.coerceAtLeast(1f))
+            return Triple(s, srcW / s, srcH / s)
+        }
+
+        /** Symmetric glass-container fade for a [LargeFolderIconView] opening into / closing from a full-screen folder. */
+        internal fun largeBgAlpha(e: Float): Float = (1f - e / 0.55f).coerceIn(0f, 1f)
     }
 
     private var panel: FolderPanel? = null
@@ -145,12 +159,20 @@ class FolderController(
 
     private fun buildPanel(dp: DeviceProfile, icon: FolderIconView, folder: HomeItem.Folder, apps: List<AppInfo>,
                            items: List<HomeItem.App>, anchor: Rect): FolderPanel {
+        val large = icon as? LargeFolderIconView
+        val useLargeGlass = large != null && large.glass != null
+        val panelGlass = if (useLargeGlass) large.glass else icon.glass?.takeIf { transparency(folder) != null }
+        val panelFill = if (useLargeGlass) {
+            if (large.hasCustomTint) (large.bgColor and 0x00FFFFFF) or ((104 * large.fillOpacity).toInt().coerceIn(0, 255) shl 24)
+            else 0
+        } else {
+            (icon.bgColor and 0x00FFFFFF) or ((android.graphics.Color.alpha(icon.bgColor) * icon.fillOpacity).toInt() shl 24)
+        }
         val p = FolderPanel(context, dp, folder, apps, onLaunch, { title -> onRename(folder, title) }, { close() },
             if (popupFolders()) android.graphics.PointF(anchor.exactCenterX(), anchor.exactCenterY()) else null,
             transparency(folder)?.let { 1f - it / 100f } ?: FolderPanel.GLASS_OPACITY,
-            // Style › Blur: the card is the closed folder's container opened up, the same glass under the same colour
-            icon.glass?.takeIf { transparency(folder) != null },
-            (icon.bgColor and 0x00FFFFFF) or ((android.graphics.Color.alpha(icon.bgColor) * icon.fillOpacity).toInt() shl 24)) { v, i ->
+            // Enlarged folders and Style › Blur cards reuse the closed container's live glass so there is zero flash.
+            panelGlass, panelFill) { v, i ->
             configureIcon(v, items.getOrNull(i), apps[i])
         }
         p.onAdd = { close(); onAddApps(folder) }
@@ -291,7 +313,7 @@ class FolderController(
             val key = dragged.appInfo?.key
             if (s is LargeFolderIconView) s.apps = s.apps.filter { (it.second as? AppInfo)?.key != key }
             else s.previews = p.gridIcons().filter { it !== dragged }.mapNotNull { it.appInfo?.previewIcon ?: it.icon }
-            s.previewAlpha = 1f; s.containerAlpha = 1f
+            s.previewAlpha = 1f; s.containerAlpha = 1f; s.labelAlpha = 1f
         }
         val home = homeContent()
         val fromHome = home.alpha
@@ -511,11 +533,11 @@ class FolderController(
         val large = icon as? LargeFolderIconView
         // a wide pop-up card (3×2) shrinks by its height: its centred square is what becomes the icon
         // (Icons › Folder icons › Outside: the icon's plate is smaller than the icon)
-        val startScale = if (p.isPopup && large != null) {
-            minOf(srcSize / tray.width().toFloat(), srcHeight / tray.height().toFloat()).coerceAtMost(1f)
-        } else {
-            srcSize * icon.plateScale / (if (p.isPopup) minOf(tray.width(), tray.height()) else tray.width()).toFloat()
-        }
+        val largeReveal = if (p.isPopup && large != null) {
+            largePopupRevealStart(srcSize.toFloat(), srcHeight.toFloat(), tray.width().toFloat(), tray.height().toFloat())
+        } else null
+        val startScale = largeReveal?.first
+            ?: (srcSize * icon.plateScale / (if (p.isPopup) minOf(tray.width(), tray.height()) else tray.width()).toFloat())
         val dx = iconRect.exactCenterX() - tray.exactCenterX()
         val dy = iconRect.exactCenterY() - tray.exactCenterY()
         p.pivotX = tray.exactCenterX()
@@ -527,9 +549,14 @@ class FolderController(
         val popup = p.isPopup
         // (the icon's fill as the icon draws it: its colour at the folder's fill opacity)
         if (popup) {
-            val fill = (icon.bgColor and 0x00FFFFFF) or ((android.graphics.Color.alpha(icon.bgColor) * icon.fillOpacity).toInt() shl 24)
-            if (large != null) {
-                p.prepareReveal(fill, android.graphics.Path(), srcSize / startScale, srcHeight / startScale, large.paneRadiusPx / startScale)
+            val fill = if (large != null) {
+                if (large.hasCustomTint) (large.bgColor and 0x00FFFFFF) or ((104 * large.fillOpacity).toInt().coerceIn(0, 255) shl 24)
+                else 0
+            } else {
+                (icon.bgColor and 0x00FFFFFF) or ((android.graphics.Color.alpha(icon.bgColor) * icon.fillOpacity).toInt() shl 24)
+            }
+            if (large != null && largeReveal != null) {
+                p.prepareReveal(fill, android.graphics.Path(), largeReveal.second, largeReveal.third, large.paneRadiusPx / startScale)
             } else {
                 p.prepareReveal(fill,
                     // the apps poking past the plate, from the icon into the card's coordinates: the icon (srcSize) is the
@@ -584,6 +611,8 @@ class FolderController(
             home.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             p.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
+        val trayCx = tray.exactCenterX()
+        val trayCy = tray.exactCenterY()
         anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = total
             interpolator = Easing.LINEAR
@@ -595,7 +624,11 @@ class FolderController(
                 // container (AbstractC0653q1.I)
                 val s = startScale + (1f - startScale) * e
                 p.scaleX = s; p.scaleY = s
-                p.translationX = dx * (1f - e); p.translationY = dy * (1f - e)
+                val tx = dx * (1f - e)
+                val ty = dy * (1f - e)
+                p.translationX = tx; p.translationY = ty
+                // Fade out the enlarged folder's Home label ("Social ›") so it doesn't sit stranded under the open card.
+                if (large != null) icon.labelAlpha = (1f - f * 3.5f).coerceIn(0f, 1f)
                 val ms = t * total
                 if (popup) {
                     // Home dims and shrinks on the folder curve, not the spring (it doesn't bounce)
@@ -608,29 +641,48 @@ class FolderController(
                     // a plate-less folder icon: the card fades away as it lands, leaving only the apps flying home
                     if (FolderIconView.bare) p.alpha = (e / 0.2f).coerceIn(0f, 1f)
                 } else p.alpha = e.coerceIn(0f, 1f)
-                // container bitmap: scales with the panel, fades over BG_FADE_DURATION after BG_FADE_DELAY (open) / 60 ms (close)
+                // container bitmap: scales with the panel, fades symmetrically for enlarged folders (no close pop-in).
                 val bsX = (tray.width() / srcSize.toFloat() - 1f) * e + 1f
                 val bsY = (tray.height() / srcHeight.toFloat() - 1f) * e + 1f
                 bgCopy.scaleX = bsX; bgCopy.scaleY = if (srcHeight == srcSize) bsX else bsY
                 bgCopy.x = iconRect.left + (tray.left - iconRect.left) * e
                 bgCopy.y = iconRect.top + (tray.top - iconRect.top) * e
                 bgCopy.moved()
-                bgCopy.alpha = (if (open) 1f - ((ms - BG_FADE_DELAY) / BG_FADE_DURATION).coerceIn(0f, 1f) else (ms / 60f).coerceIn(0f, 1f)) *
-                    (if (FolderIconView.bare) e.coerceIn(0f, 1f) else 1f)
-                // flying icons
+                bgCopy.alpha = if (large != null) {
+                    largeBgAlpha(e) * (if (FolderIconView.bare) e.coerceIn(0f, 1f) else 1f)
+                } else {
+                    (if (open) 1f - ((ms - BG_FADE_DELAY) / BG_FADE_DURATION).coerceIn(0f, 1f) else (ms / 60f).coerceIn(0f, 1f)) *
+                        (if (FolderIconView.bare) e.coerceIn(0f, 1f) else 1f)
+                }
+                // flying icons: interpolate from->to on 0..1, and lock to the panel's radial spring transform when e > 1
+                // so icons never drift apart from their labels or card during spring overshoot.
                 for (fl in fliers) {
-                    val l = fl.from.left + (fl.to.left - fl.from.left) * e
-                    val tp = fl.from.top + (fl.to.top - fl.from.top) * e
-                    val w = fl.from.width() + (fl.to.width() - fl.from.width()) * e
+                    val l: Float
+                    val tp: Float
+                    val w: Float
+                    if (e <= 1f) {
+                        l = fl.from.left + (fl.to.left - fl.from.left) * e
+                        tp = fl.from.top + (fl.to.top - fl.from.top) * e
+                        w = fl.from.width() + (fl.to.width() - fl.from.width()) * e
+                    } else {
+                        l = trayCx + tx + (fl.to.left - trayCx) * s
+                        tp = trayCy + ty + (fl.to.top - trayCy) * s
+                        w = fl.to.width() * s
+                    }
                     fl.view.pivotX = 0f; fl.view.pivotY = 0f
                     fl.view.x = l; fl.view.y = tp
                     val sc = w / dp.iconSizePx
                     fl.view.scaleX = sc; fl.view.scaleY = sc
                     fl.view.mix = e.coerceIn(0f, 1f)
                 }
-                // labels & other content of the panel
-                val content = if (open) content0 + (1f - content0) * (if (popup) (ms - 100f) / 200f else (ms - 40f) / 200f).coerceIn(0f, 1f)
+                // labels & other content of the panel (for enlarged pop-ups, wait until icons nearly land so labels don't detach)
+                val content = if (large != null && popup) {
+                    if (open) content0 + (1f - content0) * ((ms - 150f) / 170f).coerceIn(0f, 1f)
+                    else content0 * (1f - ms / 100f).coerceIn(0f, 1f)
+                } else {
+                    if (open) content0 + (1f - content0) * (if (popup) (ms - 100f) / 200f else (ms - 40f) / 200f).coerceIn(0f, 1f)
                     else content0 * (1f - (if (popup) ms / 160f else ms / 200f)).coerceIn(0f, 1f)
+                }
                 shownContent = content
                 p.contentAlpha(content, animating = true)
                 // background + home fade (DEACCEL_2)
@@ -674,7 +726,7 @@ class FolderController(
         panel?.let { overlay.removeView(it) }
         panel = null
         overlay.removeView(catcher)
-        source?.apply { previewAlpha = 1f; containerAlpha = 1f }
+        source?.apply { previewAlpha = 1f; containerAlpha = 1f; labelAlpha = 1f }
         source = null
         folder = null
         folderItems = emptyList()

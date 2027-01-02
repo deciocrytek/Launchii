@@ -62,7 +62,7 @@ class CellLayout(context: Context, var cols: Int, var rows: Int, private val sub
                 vl = child.iconLeft().toFloat()
                 vt = child.iconTop().toFloat()
                 vr = vl + child.iconSizePx()
-                vb = vt + child.iconHeightPx()
+                vb = if (child is LargeFolderIconView) child.hitBottomPx() else vt + child.iconHeightPx()
             } else if (innerIcon != null) {
                 vl = innerIcon.left + innerIcon.iconLeft().toFloat()
                 vt = innerIcon.top + innerIcon.iconTop().toFloat()

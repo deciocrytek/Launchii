@@ -115,4 +115,54 @@ class LargeFolderLayoutTest {
         assertEquals(expected, m.cornerRadius, 0.01f)
         assertEquals(m.side * LargeFolderLayout.CORNER_RATIO, m.cornerRadius, 0.01f)
     }
+
+    @Test
+    fun tappingFolderLabelBelowContainerOpensFolderAndChevronScalesWithText() {
+        val m = fourColMetrics()
+        // Tapping anywhere in the label band below the 3×3 container must return -1 (open folder) even with 9 apps.
+        assertEquals(-1, LargeFolderLayout.hitDirectApp(m, 9, m.side / 2f, m.side + 12f))
+        assertEquals(-1, LargeFolderLayout.hitDirectApp(m, 9, m.side / 2f, m.side + 28f))
+
+        // Chevron dimensions scale proportionally with label text size and reserve extra width cleanly.
+        val textSize = 36f
+        val gap = LargeFolderLayout.labelChevronGap(textSize)
+        val width = LargeFolderLayout.labelChevronWidth(textSize)
+        val height = LargeFolderLayout.labelChevronHeight(textSize)
+        assertTrue(gap > 0f && width > 0f && height > width)
+        assertEquals(gap + width, LargeFolderLayout.labelExtraWidth(textSize), 1e-4f)
+    }
+
+    @Test
+    fun enlargedFolderDragSpringOpenIsFasterThanStandardFolder() {
+        assertEquals(DragController.LARGE_FOLDER_SPRING_OPEN_DELAY, DragController.springOpenDelayFor(isLargeFolder = true))
+        assertEquals(DragController.SPRING_OPEN_DELAY, DragController.springOpenDelayFor(isLargeFolder = false))
+        assertTrue(DragController.LARGE_FOLDER_SPRING_OPEN_DELAY < DragController.SPRING_OPEN_DELAY)
+    }
+
+    @Test
+    fun enlargedFolderPopupRevealMatchesClosedSquareWithoutClamping() {
+        // Test tall 3x3 card, wide 4x3 card, and compact 2x1 card: frame-0 reveal must never clamp or snap.
+        val cases = listOf(
+            440f to 440f to (700f to 740f), // 3x3 pop-up (taller than wide)
+            440f to 440f to (920f to 740f), // 4x3 pop-up (wider than tall)
+            440f to 440f to (460f to 280f), // 2x1 compact pop-up (shorter than enlarged folder)
+        )
+        for ((src, tray) in cases) {
+            val (srcW, srcH) = src
+            val (trayW, trayH) = tray
+            val (scale, revealW, revealH) = FolderController.largePopupRevealStart(srcW, srcH, trayW, trayH)
+            assertTrue("revealW ($revealW) must fit within trayW ($trayW)", revealW <= trayW + 0.01f)
+            assertTrue("revealH ($revealH) must fit within trayH ($trayH)", revealH <= trayH + 0.01f)
+            assertEquals("On-screen frame-0 width must match closed folder", srcW, revealW * scale, 0.01f)
+            assertEquals("On-screen frame-0 height must match closed folder", srcH, revealH * scale, 0.01f)
+        }
+    }
+
+    @Test
+    fun enlargedFolderFullModeBgAlphaFadesSymmetrically() {
+        assertEquals(1f, FolderController.largeBgAlpha(0f), 1e-4f)
+        assertTrue(FolderController.largeBgAlpha(0.25f) in 0.4f..0.7f)
+        assertEquals(0f, FolderController.largeBgAlpha(0.6f), 1e-4f)
+        assertEquals(0f, FolderController.largeBgAlpha(1f), 1e-4f)
+    }
 }

@@ -43,6 +43,8 @@ class DragController(
     private val findItemView: (HomeItem) -> View? = { findViewFor(it) },
     /** An app rested on a folder: open it around the drag (with an empty cell for the app), or null if it can't. */
     private val openFolderForDrop: (FolderIconView, HomeItem.Folder, AppInfo, HomeItem.App) -> FolderDrag? = { _, _, _, _ -> null },
+    /** An app was dropped quickly onto an enlarged folder before spring-open fired: open the folder normally. */
+    private val openFolderAfterDrop: (FolderIconView, HomeItem.Folder) -> Unit = { _, _ -> },
 ) {
     companion object {
         /** Hover this long over an occupied spot before the items there move aside (Launcher3 REORDER_TIMEOUT-ish). */
@@ -59,6 +61,11 @@ class DragController(
         const val INTO_FOLDER_DURATION = 350L
         /** Resting on a folder this long opens it, to choose where in it the app goes (a quicker drop adds it last). */
         const val SPRING_OPEN_DELAY = 500L
+        /** Enlarged folders spring open snappily when an app is dragged over them so you can see and place inside. */
+        const val LARGE_FOLDER_SPRING_OPEN_DELAY = 220L
+
+        internal fun springOpenDelayFor(isLargeFolder: Boolean): Long =
+            if (isLargeFolder) LARGE_FOLDER_SPRING_OPEN_DELAY else SPRING_OPEN_DELAY
     }
 
     /** The open folder an app is dragged around in, until the finger leaves it (FolderController). */
@@ -389,7 +396,8 @@ class DragController(
         cancelSpring()
         val folder = target?.mergeWith as? HomeItem.Folder
         if (folder != null && v is FolderIconView) {
-            springPending = Runnable { springPending = null; springOpen(folder, v) }.also { main.postDelayed(it, SPRING_OPEN_DELAY) }
+            val delay = springOpenDelayFor(v is LargeFolderIconView)
+            springPending = Runnable { springPending = null; springOpen(folder, v) }.also { main.postDelayed(it, delay) }
         }
     }
 
@@ -672,6 +680,16 @@ class DragController(
             val fv = findViewFor(placed) as? FolderIconView
             val rank = m.appsInFolder(placed.id).indexOfFirst { it === dropped }
             if (fv != null && rank >= 0) {
+                if (placed.large) {
+                    // Open straight into the enlarged folder in one smooth motion (avoid a shrink-then-reopen hitch).
+                    dragView = null
+                    cleanup()
+                    fv.folderBgScale = 1f
+                    dv.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(140)
+                        .withEndAction { overlay.removeView(dv) }.start()
+                    fv.post { openFolderAfterDrop(fv, placed) }
+                    return
+                }
                 intoFolder(fv, dv, rank, made, if (hovered != null && hovered.item?.id == t.mergeWith.id) hoverBg else 1f)
                 return
             }
@@ -752,7 +770,7 @@ class DragController(
      * preview while its plate settles from the hover size (IconViewImpl.getFolderTransformAnim: 350 ms, decelerate
      * 2). [made]: the app dropped onto, as it was shown, when this made the folder.
      */
-    private fun intoFolder(folder: FolderIconView, dv: DragView, rank: Int, made: MergeIcon?, plateFrom: Float) {
+    private fun intoFolder(folder: FolderIconView, dv: DragView, rank: Int, made: MergeIcon?, plateFrom: Float, onDone: () -> Unit = {}) {
         dragView = null
         cleanup()
         // Include the small overflow previews when animating a drop.
@@ -788,6 +806,7 @@ class DragController(
                 folder.hiddenPreviews = emptySet()
                 folder.folderBgScale = 1f
                 folder.labelAlpha = 1f
+                onDone()
             }
         }
     }

@@ -176,15 +176,27 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
     fun iconSizePx(): Int = iconSize
     fun iconHeightPx(): Int = iconHeight
 
+    /** Extra horizontal width reserved beside the label (e.g., an enlarged folder's trailing chevron). */
+    protected open fun labelExtraWidthPx(): Float = 0f
+
+    internal fun labelBottomPx(): Float {
+        val fm = labelMetrics()
+        return iconTop() + iconHeight + dp.iconLabelGapPx + (fm.descent - fm.ascent)
+    }
+
     /** One UI shrinks letter spacing (−0.4 → −0.7 steps) before ellipsizing long labels. */
     private fun fitLabel() {
-        val avail = (width - dp.dp(6f)).coerceAtLeast(1f)
+        val avail = (width - dp.dp(6f) - labelExtraWidthPx()).coerceAtLeast(1f)
         textPaint.letterSpacing = 0f
         if (textPaint.measureText(label, 0, label.length) > avail) {
             textPaint.letterSpacing = -0.04f
             if (textPaint.measureText(label, 0, label.length) > avail) textPaint.letterSpacing = -0.07f
         }
         drawnLabel = TextUtils.ellipsize(label, textPaint, avail, TextUtils.TruncateAt.END)
+    }
+
+    protected open fun drawLabelText(canvas: Canvas, text: CharSequence, baseline: Float, paint: TextPaint, alpha: Float, darkInk: Boolean) {
+        canvas.drawText(text, 0, text.length, width / 2f, baseline, paint)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -210,7 +222,7 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
                 textPaint.color = if (overrideDark) 0xFF1D1D1F.toInt() else 0xFFFAFAFA.toInt()
                 textPaint.alpha = (255 * la).toInt()
                 if (overrideDark) textPaint.clearShadowLayer() else textPaint.setShadowLayer(dp.dp(2f), 0f, 0f, (0x59 * la).toInt() shl 24)
-                canvas.drawText(drawnLabel, 0, drawnLabel.length, width / 2f, baseline, textPaint)
+                drawLabelText(canvas, drawnLabel, baseline, textPaint, la, overrideDark)
                 textPaint.color = prevColor
                 textPaint.alpha = prevAlpha
                 if (darkText) textPaint.clearShadowLayer() else textPaint.setShadowLayer(dp.dp(2f), 0f, 0f, shadowAlpha shl 24)
@@ -222,7 +234,7 @@ open class IconView(context: Context, protected val dp: DeviceProfile) : View(co
                     val sa = (0x59 * la).toInt()
                     if (sa != shadowAlpha) { shadowAlpha = sa; textPaint.setShadowLayer(dp.dp(2f), 0f, 0f, sa shl 24) }
                 }
-                canvas.drawText(drawnLabel, 0, drawnLabel.length, width / 2f, baseline, textPaint)
+                drawLabelText(canvas, drawnLabel, baseline, textPaint, la, darkText)
             }
         }
     }

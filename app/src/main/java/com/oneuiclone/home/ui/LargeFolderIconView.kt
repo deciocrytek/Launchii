@@ -10,6 +10,8 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.text.TextPaint
+import android.view.MotionEvent
 import com.oneuiclone.home.device.DeviceProfile
 import com.oneuiclone.home.icons.IconShape
 import com.oneuiclone.home.model.AppInfo
@@ -38,6 +40,16 @@ object LargeFolderLayout {
     /** Mini-cluster (slot 8) inner padding and gap as shares of a single 3×3 slot's side. */
     const val MINI_PAD_RATIO = 0.12f
     const val MINI_GAP_RATIO = 0.075f
+
+    /** Trailing open-folder chevron (`Name ›`) proportions relative to the label text size. */
+    const val CHEVRON_HEIGHT_RATIO = 0.54f
+    const val CHEVRON_WIDTH_RATIO = 0.29f
+    const val CHEVRON_GAP_RATIO = 0.28f
+
+    fun labelChevronHeight(textSizePx: Float): Float = textSizePx * CHEVRON_HEIGHT_RATIO
+    fun labelChevronWidth(textSizePx: Float): Float = textSizePx * CHEVRON_WIDTH_RATIO
+    fun labelChevronGap(textSizePx: Float): Float = textSizePx * CHEVRON_GAP_RATIO
+    fun labelExtraWidth(textSizePx: Float): Float = labelChevronGap(textSizePx) + labelChevronWidth(textSizePx)
 
     data class Metrics(
         val side: Float,
@@ -238,11 +250,84 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
         out.set(b[0], b[1], b[2], b[3])
     }
 
-    /** Absolute app index under ([x], [y]) in view coords, or -1 for empty space / 9th mini-cluster (opens folder). */
+    /** Absolute app index under ([x], [y]) in view coords, or -1 for empty space / label / 9th mini-cluster (opens folder). */
     fun hitApp(x: Float, y: Float): Int {
         val lx = x - iconLeft().toFloat()
         val ly = y - iconTop().toFloat()
         return LargeFolderLayout.hitDirectApp(metrics(), apps.size, lx, ly)
+    }
+
+    /** Bottom of the enlarged folder's interactive visual region, including the tappable folder name strip. */
+    fun hitBottomPx(): Float =
+        if (showLabel && label.isNotEmpty()) maxOf((iconTop() + iconHeight).toFloat(), labelBottomPx() + dp.dp(4f))
+        else (iconTop() + iconHeight).toFloat()
+
+    private var labelPressed = false
+    private val chevronPath = Path()
+    private val chevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+
+    override fun labelExtraWidthPx(): Float =
+        if (label.isNotEmpty()) LargeFolderLayout.labelExtraWidth(textPaint.textSize) else 0f
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val handled = super.dispatchTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val hitLabel = handled && showLabel && label.isNotEmpty() &&
+                    event.y >= iconTop() + iconHeight - dp.dp(2f) && hitApp(event.x, event.y) < 0
+                if (labelPressed != hitLabel) {
+                    labelPressed = hitLabel
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (labelPressed) {
+                    labelPressed = false
+                    invalidate()
+                }
+            }
+        }
+        return handled
+    }
+
+    override fun drawLabelText(canvas: Canvas, text: CharSequence, baseline: Float, paint: TextPaint, alpha: Float, darkInk: Boolean) {
+        if (text.isEmpty()) return
+        val pressMul = if (labelPressed) 0.65f else 1f
+        val prevAlpha = paint.alpha
+        val effAlpha = (alpha * pressMul).coerceIn(0f, 1f)
+        if (labelPressed) paint.alpha = (prevAlpha * pressMul).roundToInt()
+
+        val textSize = paint.textSize
+        val gap = LargeFolderLayout.labelChevronGap(textSize)
+        val chW = LargeFolderLayout.labelChevronWidth(textSize)
+        val chH = LargeFolderLayout.labelChevronHeight(textSize)
+        val textW = paint.measureText(text, 0, text.length)
+        val totalW = textW + gap + chW
+        val startX = (width - totalW) / 2f
+        val textCenterX = startX + textW / 2f
+
+        canvas.drawText(text, 0, text.length, textCenterX, baseline, paint)
+
+        val cx = startX + textW + gap
+        val cy = baseline - textSize * 0.34f
+        val halfH = chH / 2f
+        chevronPath.reset()
+        chevronPath.moveTo(cx, cy - halfH)
+        chevronPath.lineTo(cx + chW, cy)
+        chevronPath.lineTo(cx, cy + halfH)
+
+        chevronPaint.color = paint.color
+        chevronPaint.alpha = (255 * effAlpha * 0.80f).roundToInt().coerceIn(0, 255)
+        chevronPaint.strokeWidth = (textSize * 0.135f).coerceAtLeast(dp.dp(1.35f))
+        if (darkInk) chevronPaint.clearShadowLayer()
+        else chevronPaint.setShadowLayer(dp.dp(2f), 0f, 0f, (0x59 * effAlpha).roundToInt() shl 24)
+        canvas.drawPath(chevronPath, chevronPaint)
+
+        if (labelPressed) paint.alpha = prevAlpha
     }
 
     /** Direct slot (0..8) showing app [index], or -1 if it sits inside the 9th-slot mini-cluster or beyond. */
