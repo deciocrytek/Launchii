@@ -111,13 +111,14 @@ class AppRepository(private val context: Context, private val iconFactory: IconF
         specOf(size, night, themedIcons, themeAllApps, plateAlpha, darkIcons, minimalIcons, iconLook, iconMode, pack,
             iconPackMaskUnthemed, packFallback, quietStyle, com.oneuiclone.home.icons.RenderScope(
                 com.oneuiclone.home.icons.IconShape.current, com.oneuiclone.home.icons.IconShape.keepSquircle,
-                IconFactory.comicBorder, IconFactory.iconShine, IconFactory.themeColor, IconFactory.themeGlyphDark))
+                IconFactory.comicBorder, IconFactory.iconShine, IconFactory.themeColor, IconFactory.themeGlyphDark,
+                IconFactory.clearInstagramWhite))
 
     /** A spec from another space's settings ([p], read-only), at [size]. */
     fun specFor(p: Prefs, size: Int, night: Boolean = iconFactory.isNight()): IconSpec =
         specOf(size, night, p.themedIcons, p.themeAllApps, p.iconPlateAlpha, p.darkIcons, p.minimalIcons, p.iconLook, p.iconMode,
             p.iconPack, p.iconPackMaskUnthemed, com.oneuiclone.home.settings.IconThemeActivity.packFallback(p), p.quietStyle,
-            com.oneuiclone.home.icons.RenderScope(p.iconShape, p.keepSquircle, p.comicBorder, p.iconShine, p.themeColor, p.themeGlyphDark))
+            com.oneuiclone.home.icons.RenderScope(p.iconShape, p.keepSquircle, p.comicBorder, p.iconShine, p.themeColor, p.themeGlyphDark, p.clearInstagramWhite))
 
     private fun specOf(size: Int, night: Boolean, themed: Boolean, themeAll: Boolean, plateAlpha: Float, dark: Boolean,
                        minimal: Boolean, look: String, mode: String, pack: String, mask: Boolean, fb: IconFactory.PackFallback,
@@ -155,6 +156,8 @@ class AppRepository(private val context: Context, private val iconFactory: IconF
     @Volatile var themeColor = 0
     /** Whether Themed / Frosted centre symbols were last drawn in dark charcoal instead of white (IconFactory.themeGlyphDark). */
     @Volatile var themeGlyphDark = false
+    /** Whether Instagram renders in classic frosted white in Clear Colour (IconFactory.clearInstagramWhite). */
+    @Volatile var clearInstagramWhite = false
     @Volatile var quietStyle = com.oneuiclone.home.icons.QuietStyle()
     /** Glass icons: how opaque a themed icon's plate is (1 = solid). */
     @Volatile var plateAlpha = 1f
@@ -267,6 +270,30 @@ class AppRepository(private val context: Context, private val iconFactory: IconF
     fun refreshIfDateChanged() {
         val today = DynamicCalendarIcon.dateStamp()
         if (today != calendarDate) reload()
+    }
+
+    /**
+     * Copies cached icons from the previous spec for every app NOT in [changedPackages] into [currentSpec],
+     * then reloads with [priorityKeys] so toggling a single-app style (like Instagram's Clear Colour icon)
+     * redraws only that app instead of re-rendering every installed app.
+     */
+    fun invalidatePackages(changedPackages: Set<String>, priorityKeys: Set<AppKey> = emptySet()) {
+        val prevSpec = synchronized(byKey) { apps.firstOrNull()?.spec }
+        val nextSpec = currentSpec()
+        if (prevSpec != null && prevSpec != nextSpec) {
+            synchronized(cache) {
+                val prevMap = cache[prevSpec]
+                if (prevMap != null) {
+                    val nextMap = cache.getOrPut(nextSpec) { HashMap() }
+                    for ((k, rendered) in prevMap) {
+                        if (k.component.packageName !in changedPackages && k !in nextMap) {
+                            nextMap[k] = rendered
+                        }
+                    }
+                }
+            }
+        }
+        reload(force = false, priorityKeys = priorityKeys)
     }
 
     /**

@@ -139,6 +139,23 @@ class IconFactory(private val context: Context) {
         /** Icons › Symbol colour: when true, Themed and Frosted draw their centre symbol in dark charcoal ([DARK_GLYPH_COLOR]) instead of white (Prefs.themeGlyphDark). */
         @Volatile private var themeGlyphDarkGlobal = false
         var themeGlyphDark: Boolean get() = RenderScope.local.get()?.themeGlyphDark ?: themeGlyphDarkGlobal; set(v) { themeGlyphDarkGlobal = v }
+        /** Clear Colour: when true, Instagram renders in classic frosted white instead of Sleek Fine-Line Orchid (Prefs.clearInstagramWhite). */
+        @Volatile private var clearInstagramWhiteGlobal = false
+        var clearInstagramWhite: Boolean get() = RenderScope.local.get()?.clearInstagramWhite ?: clearInstagramWhiteGlobal; set(v) { clearInstagramWhiteGlobal = v }
+        /** Packages that support Instagram's Clear Colour white/orchid toggle. */
+        val INSTAGRAM_PACKAGES: Set<String> get() = INSTAGRAM
+        fun isInstagram(pkg: String?): Boolean = pkg != null && pkg in INSTAGRAM
+        /** True when the active icon theme renders Clear Colour (directly or via icon-pack fallback). */
+        fun supportsInstagramClearToggle(
+            themed: Boolean,
+            dark: Boolean,
+            minimal: Boolean,
+            look: String,
+            iconPack: String = "",
+            packFallback: PackFallback = PackFallback(),
+        ): Boolean =
+            if (iconPack.isEmpty()) themed && !dark && !minimal && look == LOOK_CLEAR_COLOUR
+            else packFallback.enabled && packFallback.themed && !packFallback.dark && !packFallback.minimal && packFallback.look == LOOK_CLEAR_COLOUR
         /** Dark symbol colour (Icons › Symbol colour › Dark): neutral charcoal (#474747) matching Material You's tone-30 dark glyph luminance without warm tint or pure AMOLED black. */
         const val DARK_GLYPH_CHANNEL = 0x47
         const val DARK_GLYPH_COLOR = 0xFF474747.toInt()
@@ -2599,7 +2616,7 @@ class IconFactory(private val context: Context) {
         }
         if (pkg in INSTAGRAM) {
             val igSize = if (IconShape.current == IconShape.SQUARE) CLEAR_INSTAGRAM_SIZE * SQUARE_ZOOM_TARGET else CLEAR_INSTAGRAM_SIZE
-            drawInstagramGlyph(g, s / 2f, s / 2f, s * igSize, orchidGradient = true)
+            drawInstagramGlyph(g, s / 2f, s / 2f, s * igSize, orchidGradient = !clearInstagramWhite)
             return glyph
         }
         if (pkg in CAMERA) {

@@ -61,7 +61,7 @@ object Layouts {
     val ICON_KEYS = listOf(
         "quiet_color", "quiet_transparency", "quiet_outline", "quiet_shape", "quiet_apps",
         "icon_scale", "themed_icons", "dark_icons", "minimal_icons", "icon_look", "icon_mode", "icon_shape", "comic_border",
-        "icon_shine", "theme_color", "theme_glyph_dark", "glass_icons", "glass_icon_transparency", "icon_pack",
+        "icon_shine", "theme_color", "theme_glyph_dark", "clear_instagram_white", "glass_icons", "glass_icon_transparency", "icon_pack",
         "icon_pack_mask_unthemed", "icon_pack_fallback_enabled", "icon_pack_fallback_style", "theme_apps_screen",
         "home_labels", "home_labels_peek", "folder_icons", "keep_squircle",
     )

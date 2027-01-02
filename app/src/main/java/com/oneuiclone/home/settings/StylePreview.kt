@@ -63,7 +63,8 @@ class StylePreview(private val activity: Activity) {
                     val comicBorder: Boolean, val shine: Boolean, val themeColor: Int = 0, val iconPack: String = "",
                     val packFallback: IconFactory.PackFallback = IconFactory.PackFallback(),
                     val themeGlyphDark: Boolean = false, val maskUnthemed: Boolean = false,
-                    val quiet: com.oneuiclone.home.icons.QuietStyle = com.oneuiclone.home.icons.QuietStyle()) {
+                    val quiet: com.oneuiclone.home.icons.QuietStyle = com.oneuiclone.home.icons.QuietStyle(),
+                    val clearInstagramWhite: Boolean = false) {
         companion object {
             /** The saved settings, with any slider being dragged in their place. */
             fun of(prefs: Prefs, iconScale: Int = prefs.iconScale, transparency: Int = prefs.glassIconTransparency) = Look(
@@ -84,6 +85,7 @@ class StylePreview(private val activity: Activity) {
                 packFallback = IconThemeActivity.packFallback(prefs, transparency),
                 themeGlyphDark = prefs.themeGlyphDark,
                 maskUnthemed = prefs.iconPackMaskUnthemed,
+                clearInstagramWhite = prefs.clearInstagramWhite,
             )
         }
     }
@@ -322,7 +324,7 @@ class StylePreview(private val activity: Activity) {
         val l = loaded ?: return
         val gen = ++generation
         val dp = profile(look.iconScale)
-        val key = listOf(dp.iconSizePx, look.themed, look.themeAll, look.plateAlpha, look.dark, look.minimal, look.look, look.mode, look.shape, look.comicBorder, look.shine, look.quiet, look.themeColor, look.themeGlyphDark, look.iconPack, look.maskUnthemed, look.packFallback, iconFactory.isNight())
+        val key = listOf(dp.iconSizePx, look.themed, look.themeAll, look.plateAlpha, look.dark, look.minimal, look.look, look.mode, look.shape, look.comicBorder, look.shine, look.quiet, look.themeColor, look.themeGlyphDark, look.clearInstagramWhite, look.iconPack, look.maskUnthemed, look.packFallback, iconFactory.isNight())
         val use = { made: Map<AppKey, Pair<Bitmap, Boolean>> -> if (gen == generation) then(l, dp, made) }
         if (key == iconsFor) { use(icons); return }
         io.execute {

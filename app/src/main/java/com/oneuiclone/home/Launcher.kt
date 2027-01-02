@@ -779,7 +779,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
                 it.darkIcons = prefs.darkIcons; it.minimalIcons = prefs.minimalIcons; it.iconLook = prefs.iconLook; it.iconMode = prefs.iconMode
                 it.iconShape = prefs.iconShape; it.comicBorder = prefs.comicBorder; it.iconShine = prefs.iconShine
                 it.quietStyle = prefs.quietStyle
-                it.themeColor = prefs.themeColor; it.themeGlyphDark = prefs.themeGlyphDark; it.iconPack = prefs.iconPack
+                it.themeColor = prefs.themeColor; it.themeGlyphDark = prefs.themeGlyphDark; it.clearInstagramWhite = prefs.clearInstagramWhite; it.iconPack = prefs.iconPack
                 it.iconPackMaskUnthemed = prefs.iconPackMaskUnthemed
                 it.packFallback = com.oneuiclone.home.settings.IconThemeActivity.packFallback(prefs)
             }
@@ -830,7 +830,8 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             r.plateAlpha != prefs.iconPlateAlpha || r.darkIcons != prefs.darkIcons ||
             r.minimalIcons != prefs.minimalIcons || r.iconLook != prefs.iconLook || r.iconMode != prefs.iconMode ||
             r.iconShape != prefs.iconShape || r.comicBorder != prefs.comicBorder || r.iconShine != prefs.iconShine ||
-            r.quietStyle != prefs.quietStyle || r.themeColor != prefs.themeColor || r.themeGlyphDark != prefs.themeGlyphDark || r.iconPack != prefs.iconPack ||
+            r.quietStyle != prefs.quietStyle || r.themeColor != prefs.themeColor || r.themeGlyphDark != prefs.themeGlyphDark ||
+            r.clearInstagramWhite != prefs.clearInstagramWhite || r.iconPack != prefs.iconPack ||
             r.iconPackMaskUnthemed != prefs.iconPackMaskUnthemed || r.packFallback != fb
         r.themedIcons = prefs.themedIcons
         r.iconShape = prefs.iconShape
@@ -839,6 +840,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         r.quietStyle = prefs.quietStyle
         r.themeColor = prefs.themeColor
         r.themeGlyphDark = prefs.themeGlyphDark
+        r.clearInstagramWhite = prefs.clearInstagramWhite
         r.iconLook = prefs.iconLook
         r.iconMode = prefs.iconMode
         r.darkIcons = prefs.darkIcons
@@ -1112,6 +1114,20 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
     override fun onAppsChanged(apps: List<AppInfo>) {
         if (model?.ready == true && busyForRebind()) {
             deferredApps = apps
+            if (folders.isOpen && popup == null && !drag.isDragging) {
+                val m = model
+                val r = repo
+                if (m != null && r != null) {
+                    folders.sync(
+                        findIcon = { findView(it) as? FolderIconView },
+                        findFolder = { id -> m.items.firstOrNull { it is HomeItem.Folder && it.id == id } as? HomeItem.Folder },
+                        loadApps = { f ->
+                            val its = m.appsInFolder(f.id).filter { r.get(it.key) != null }
+                            its.mapNotNull { r.get(it.key) } to its
+                        },
+                    )
+                }
+            }
             root.removeCallbacks(applyDeferredApps)
             root.postDelayed(applyDeferredApps, 300)
             return
@@ -2102,6 +2118,12 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
                     { ((findView(item) as? FolderIconView) ?: (v as? FolderIconView))?.let { applyFolderStyle(it, item) } })
             }
         }
+        if (canToggleInstagramClearIcon(app)) {
+            val label = if (prefs.clearInstagramWhite) "Color icon" else "White icon"
+            opts += com.oneuiclone.home.ui.QuickOption(label, com.oneuiclone.home.ui.QuickOption.STYLE) {
+                toggleInstagramClearIcon()
+            }
+        }
         if (app != null && (app.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) == 0) {
             opts += com.oneuiclone.home.ui.QuickOption("Uninstall", com.oneuiclone.home.ui.QuickOption.UNINSTALL) {
                 activity.startActivity(Intent(Intent.ACTION_DELETE, android.net.Uri.fromParts("package", app.key.component.packageName, null)))
@@ -2109,13 +2131,40 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
         }
         val title = when { app != null -> app.label; item is HomeItem.Folder -> item.title; else -> "" }
         val p = com.oneuiclone.home.ui.QuickOptionPopup(activity, dp, iconFactory, title,
-            app?.let { shortcutLoader.get(it) } ?: emptyList(), opts, { popup = null },
+            app?.let { shortcutLoader.get(it) } ?: emptyList(), opts, {
+                popup = null
+                deferredApps?.let { pending ->
+                    root.removeCallbacks(applyDeferredApps)
+                    deferredApps = null
+                    onAppsChanged(pending)
+                }
+            },
             app?.let { a -> { launcherApps.startAppDetailsActivity(a.key.component, a.user, null, null) } },
             { rect, done -> snapshotBehind(rect, done) })
         overlay.addView(p, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         val r = Rect(); v.iconBoundsOnScreen(r)
         p.showFor(r, v.parent === hotseat)
         popup = p
+    }
+
+    private fun canToggleInstagramClearIcon(app: AppInfo?): Boolean {
+        val pkg = app?.key?.component?.packageName ?: return false
+        if (!com.oneuiclone.home.icons.IconFactory.isInstagram(pkg)) return false
+        return com.oneuiclone.home.icons.IconFactory.supportsInstagramClearToggle(
+            themed = prefs.themedIcons,
+            dark = prefs.darkIcons,
+            minimal = prefs.minimalIcons,
+            look = prefs.iconLook,
+            iconPack = prefs.iconPack,
+            packFallback = com.oneuiclone.home.settings.IconThemeActivity.packFallback(prefs),
+        )
+    }
+
+    private fun toggleInstagramClearIcon() {
+        prefs.clearInstagramWhite = !prefs.clearInstagramWhite
+        val r = repo ?: return
+        syncRepo(r)
+        r.invalidatePackages(com.oneuiclone.home.icons.IconFactory.INSTAGRAM_PACKAGES, homeAppKeys())
     }
 
     private val backdropThread = android.os.HandlerThread("backdrop").apply { start() }
@@ -5421,6 +5470,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
             val themed = prefs.themedIcons; val themeAll = prefs.themeAllApps; val plateAlpha = prefs.iconPlateAlpha
             val dark = prefs.darkIcons; val minimal = prefs.minimalIcons; val look = prefs.iconLook; val mode = prefs.iconMode
             val shape = prefs.iconShape; val shine = prefs.iconShine; val comic = prefs.comicBorder; val darkGlyph = prefs.themeGlyphDark
+            val igWhite = prefs.clearInstagramWhite
             val thumbIconSize = maxOf(48, dp.iconSizePx / 2)
             val perTileIcons = HashMap<String, Map<AppKey, android.graphics.Bitmap>>()
             com.oneuiclone.home.ui.WallpaperHistory.loadForMenu(
@@ -5433,7 +5483,7 @@ class Launcher(val activity: LauncherActivity, initialPage: Int = 0) : AppReposi
                         if (hasOwn && i == 0) return@forEachIndexed
                         val acc = lt.accent
                         if (acc == 0) return@forEachIndexed
-                        val ck = "$acc|$thumbIconSize|$look|$mode|$plateAlpha|$shape|$shine|$comic|$darkGlyph|$night|${visibleKeys.hashCode()}"
+                        val ck = "$acc|$thumbIconSize|$look|$mode|$plateAlpha|$shape|$shine|$comic|$darkGlyph|$igWhite|$night|${visibleKeys.hashCode()}"
                         val cached = tileIconCache.get(ck)
                         if (cached != null) { perTileIcons[lt.entry.hash] = cached; return@forEachIndexed }
                         val f = factory ?: com.oneuiclone.home.icons.IconFactory(activity).also { factory = it }

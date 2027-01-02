@@ -13,6 +13,7 @@ data class RenderScope(
     val iconShine: Boolean,
     val themeColor: Int,
     val themeGlyphDark: Boolean,
+    val clearInstagramWhite: Boolean = false,
 ) {
     companion object {
         internal val local = ThreadLocal<RenderScope?>()

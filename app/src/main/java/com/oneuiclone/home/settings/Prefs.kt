@@ -19,6 +19,7 @@ class Prefs private constructor(val sp: SharedPreferences, applyStatics: Boolean
         com.oneuiclone.home.icons.IconFactory.iconShine = iconShine
         com.oneuiclone.home.icons.IconFactory.themeColor = themeColor
         com.oneuiclone.home.icons.IconFactory.themeGlyphDark = themeGlyphDark
+        com.oneuiclone.home.icons.IconFactory.clearInstagramWhite = clearInstagramWhite
         com.oneuiclone.home.ui.FolderIconView.style = folderIcons
         com.oneuiclone.home.ui.FolderIconView.popupFolders = popupFolders
         com.oneuiclone.home.icons.IconShape.keepSquircle = keepSquircle
@@ -87,6 +88,9 @@ class Prefs private constructor(val sp: SharedPreferences, applyStatics: Boolean
     /** Icons › Symbol colour: Themed and Frosted centre glyph in dark charcoal instead of white. Moves IconFactory.themeGlyphDark along with it. */
     var themeGlyphDark: Boolean get() = sp.getBoolean("theme_glyph_dark", false)
         set(v) { sp.edit().putBoolean("theme_glyph_dark", v).apply(); com.oneuiclone.home.icons.IconFactory.themeGlyphDark = v }
+    /** Clear Colour: draw Instagram in classic frosted white instead of Sleek Fine-Line Orchid. Moves IconFactory.clearInstagramWhite along with it. */
+    var clearInstagramWhite: Boolean get() = sp.getBoolean("clear_instagram_white", false)
+        set(v) { sp.edit().putBoolean("clear_instagram_white", v).apply(); com.oneuiclone.home.icons.IconFactory.clearInstagramWhite = v }
     var themedIcons: Boolean get() = sp.getBoolean("themed_icons", false); set(v) { sp.edit().putBoolean("themed_icons", v).apply(); syncNeumorph() }
     /** Force a tonal theme icon on apps that don't ship a monochrome layer. */
     /** Theme all apps: always on since 0.219 (its toggle is gone). Apps without a monochrome layer get a recoloured icon too. */

@@ -137,4 +137,93 @@ class SquareAndGlassIconTest {
         assertFalse(IconFactory.invertDarkClearPixels(instagram))
         assertEquals(IconFactory.CLEAR_FROST_WHITE, instagram[0])
     }
+
+    @Test
+    fun instagramClearToggleAppliesOnlyToInstagramInClearColourAndRespectsRenderScope() {
+        assertTrue(IconFactory.isInstagram("com.instagram.android"))
+        assertTrue(IconFactory.isInstagram("com.instagram.lite"))
+        assertFalse(IconFactory.isInstagram("com.instagram.barcelona"))
+        assertFalse(IconFactory.isInstagram("com.android.chrome"))
+        assertFalse(IconFactory.isInstagram(null))
+
+        assertTrue(
+            IconFactory.supportsInstagramClearToggle(
+                themed = true,
+                dark = false,
+                minimal = false,
+                look = IconFactory.LOOK_CLEAR_COLOUR,
+            )
+        )
+        assertFalse(
+            IconFactory.supportsInstagramClearToggle(
+                themed = true,
+                dark = false,
+                minimal = false,
+                look = IconFactory.LOOK_IOS,
+            )
+        )
+        assertFalse(
+            IconFactory.supportsInstagramClearToggle(
+                themed = false,
+                dark = false,
+                minimal = false,
+                look = IconFactory.LOOK_CLEAR_COLOUR,
+            )
+        )
+        assertFalse(
+            IconFactory.supportsInstagramClearToggle(
+                themed = true,
+                dark = true,
+                minimal = false,
+                look = IconFactory.LOOK_CLEAR_COLOUR,
+            )
+        )
+        val clearFallback = IconFactory.PackFallback(
+            themed = true,
+            dark = false,
+            minimal = false,
+            look = IconFactory.LOOK_CLEAR_COLOUR,
+        )
+        assertTrue(
+            IconFactory.supportsInstagramClearToggle(
+                themed = false,
+                dark = false,
+                minimal = false,
+                look = "",
+                iconPack = "com.example.pack",
+                packFallback = clearFallback,
+            )
+        )
+        assertFalse(
+            IconFactory.supportsInstagramClearToggle(
+                themed = true,
+                dark = false,
+                minimal = false,
+                look = IconFactory.LOOK_CLEAR_COLOUR,
+                iconPack = "com.example.pack",
+                packFallback = IconFactory.PackFallback(),
+            )
+        )
+
+        val prev = IconFactory.clearInstagramWhite
+        try {
+            IconFactory.clearInstagramWhite = false
+            assertFalse(IconFactory.clearInstagramWhite)
+            val whiteScope = RenderScope(
+                shape = IconShape.SQUIRCLE,
+                keepSquircle = false,
+                comicBorder = true,
+                iconShine = true,
+                themeColor = 0,
+                themeGlyphDark = false,
+                clearInstagramWhite = true,
+            )
+            RenderScope.with(whiteScope) {
+                assertTrue(IconFactory.clearInstagramWhite)
+            }
+            assertFalse(IconFactory.clearInstagramWhite)
+        } finally {
+            IconFactory.clearInstagramWhite = prev
+        }
+    }
 }
