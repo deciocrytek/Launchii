@@ -1,7 +1,6 @@
 package com.oneuiclone.home.ui
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -66,7 +65,6 @@ class LargeFolderLayoutTest {
     @Test
     fun upToNineAppsAreAllDirectLaunch() {
         val m = fourColMetrics()
-        assertFalse(LargeFolderLayout.hasOverflow(9))
         assertEquals(9, LargeFolderLayout.directSlotCount(9))
         assertEquals(9, LargeFolderLayout.shownAppCount(9))
         for (i in 0 until 9) {
@@ -80,32 +78,21 @@ class LargeFolderLayoutTest {
     }
 
     @Test
-    fun tenOrMoreAppsUseEightDirectSlotsAndNinthMiniCluster() {
+    fun tenOrMoreAppsStillShowNineFullDirectSlotsWithoutNestedMiniFolder() {
         val m = fourColMetrics()
-        assertTrue(LargeFolderLayout.hasOverflow(10))
-        assertEquals(8, LargeFolderLayout.directSlotCount(10))
-        assertEquals(10, LargeFolderLayout.shownAppCount(10))
-        assertEquals(8, LargeFolderLayout.directSlotCount(12))
-        assertEquals(12, LargeFolderLayout.shownAppCount(12))
-        assertEquals(12, LargeFolderLayout.shownAppCount(20))
+        assertEquals(9, LargeFolderLayout.directSlotCount(10))
+        assertEquals(9, LargeFolderLayout.shownAppCount(10))
+        assertEquals(9, LargeFolderLayout.directSlotCount(12))
+        assertEquals(9, LargeFolderLayout.shownAppCount(12))
+        assertEquals(9, LargeFolderLayout.shownAppCount(20))
 
-        // Slots 0..7 launch directly
-        for (i in 0 until 8) {
+        // All 9 visible slots (0..8) launch directly — no folder-inside-a-folder in slot 8.
+        for (i in 0 until 9) {
             val b = LargeFolderLayout.slotBounds(m, i)
             assertEquals(i, LargeFolderLayout.hitDirectApp(m, 12, (b[0] + b[2]) / 2f, (b[1] + b[3]) / 2f))
         }
-
-        // Slot 8 (9th slot mini-cluster) opens folder (-1)
-        val s8 = LargeFolderLayout.slotBounds(m, 8)
-        assertEquals(-1, LargeFolderLayout.hitDirectApp(m, 12, (s8[0] + s8[2]) / 2f, (s8[1] + s8[3]) / 2f))
-
-        // All 4 mini-cluster icons stay strictly inside slot 8
-        for (mi in 0 until 4) {
-            val mb = LargeFolderLayout.miniBounds(m, mi)
-            assertTrue(mb[0] > s8[0] && mb[2] < s8[2])
-            assertTrue(mb[1] > s8[1] && mb[3] < s8[3])
-            assertTrue(mb[2] - mb[0] > 0f)
-        }
+        // Tapping outer padding opens the full folder (-1).
+        assertEquals(-1, LargeFolderLayout.hitDirectApp(m, 12, 2f, 2f))
     }
 
     @Test

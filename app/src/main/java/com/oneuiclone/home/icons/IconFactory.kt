@@ -2599,7 +2599,7 @@ class IconFactory(private val context: Context) {
         }
         if (pkg in INSTAGRAM) {
             val igSize = if (IconShape.current == IconShape.SQUARE) CLEAR_INSTAGRAM_SIZE * SQUARE_ZOOM_TARGET else CLEAR_INSTAGRAM_SIZE
-            drawInstagramGlyph(g, s / 2f, s / 2f, s * igSize)
+            drawInstagramGlyph(g, s / 2f, s / 2f, s * igSize, orchidGradient = true)
             return glyph
         }
         if (pkg in CAMERA) {
@@ -3018,27 +3018,40 @@ class IconFactory(private val context: Context) {
     }
 
     /**
-     * Instagram's Soft Frosted White camera glyph for Clear Colour: the real icon's full 3-part white mark ([w] × [w]
-     * centred at [cx],[cy]) rendered in a uniform 80 % frosted white (#CCFFFFFF) all the way around so it stays calm
-     * and glare-free without darkening toward the bottom.
+     * Instagram's open-center camera outline ([w] × [w] centred at [cx],[cy]):
+     * - When [orchidGradient] is true (Clear Colour / Minimal Colour / Puffy): Sleek Fine-Line Orchid
+     *   (Round 2 mockup #3) — trimmer stroke in luminous lavender → hot orchid-pink → soft rose-pink
+     *   (#D4A6FF → #FF5EB8 → #FFBCE6) with a gleaming pale-pink viewfinder dot (#FFD6F0) so it stays
+     *   vivid and crisp over warm or dark frosted glass without a filled backing box.
+     * - Otherwise (Fluid, Quiet Current): uniform 80 % frosted white ([CLEAR_FROST_WHITE], #CCFFFFFF).
      */
-    private fun drawInstagramGlyph(c: Canvas, cx: Float, cy: Float, w: Float) {
-        val color = CLEAR_FROST_WHITE
-        val stroke = w * 0.094f
+    private fun drawInstagramGlyph(c: Canvas, cx: Float, cy: Float, w: Float, orchidGradient: Boolean = false) {
+        val stroke = w * if (orchidGradient) 0.087f else 0.094f
         val half = (w - stroke) / 2f
         val frameRect = RectF(cx - half, cy - half, cx + half, cy + half)
-        val frameRx = w * 0.225f
-        val frostStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val frameRx = w * if (orchidGradient) 0.232f else 0.225f
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            this.color = color
             strokeWidth = stroke
+            if (orchidGradient) {
+                val span = w * 0.60f
+                shader = android.graphics.LinearGradient(
+                    cx - span, cy - span, cx + span, cy + span,
+                    intArrayOf(0xFFD4A6FF.toInt(), 0xFFFF5EB8.toInt(), 0xFFFFBCE6.toInt()),
+                    floatArrayOf(0f, 0.45f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+            } else {
+                color = CLEAR_FROST_WHITE
+            }
         }
-        c.drawRoundRect(frameRect, frameRx, frameRx, frostStroke)
-        c.drawCircle(cx, cy, w * 0.212f, frostStroke)
-        val dotOffset = w * 0.267f
-        c.drawCircle(cx + dotOffset, cy - dotOffset, w * 0.062f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        c.drawRoundRect(frameRect, frameRx, frameRx, strokePaint)
+        c.drawCircle(cx, cy, w * if (orchidGradient) 0.219f else 0.212f, strokePaint)
+        val dotOffset = w * if (orchidGradient) 0.272f else 0.267f
+        val dotRadius = w * if (orchidGradient) 0.061f else 0.062f
+        c.drawCircle(cx + dotOffset, cy - dotOffset, dotRadius, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            this.color = color
+            color = if (orchidGradient) 0xFFFFD6F0.toInt() else CLEAR_FROST_WHITE
         })
     }
 

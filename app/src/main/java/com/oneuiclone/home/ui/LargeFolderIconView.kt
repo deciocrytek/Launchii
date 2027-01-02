@@ -25,10 +25,7 @@ import kotlin.math.roundToInt
  */
 object LargeFolderLayout {
     const val GRID = 3
-    const val MAX_SLOTS = GRID * GRID               // 9 slots in a 3×3 grid
-    const val DIRECT_SLOTS_OVERFLOW = MAX_SLOTS - 1 // 8 direct icons + 9th slot 2×2 mini-cluster when > 9 apps
-    const val MINI_SLOTS = 4                        // 2×2 mini-cluster in slot 8 holds apps 8..11
-    const val MAX_SHOWN_APPS = DIRECT_SLOTS_OVERFLOW + MINI_SLOTS // 12 visible apps total
+    const val MAX_SLOTS = GRID * GRID               // 9 direct full-size slots in a 3×3 grid
 
     // Keep the 420px design's 124px center spacing while shrinking just the icons by 5%.
     const val ICON_RATIO = 110f * 0.95f / 420f
@@ -36,10 +33,6 @@ object LargeFolderLayout {
     const val PAD_RATIO = (1f - GRID * ICON_RATIO - (GRID - 1) * GAP_RATIO) / 2f
     /** Concentric continuous-Square corner radius: inner squared icon corner radius + outer padding. */
     const val CORNER_RATIO = ICON_RATIO * IconShape.SQUARE_CORNER_RATIO + PAD_RATIO
-
-    /** Mini-cluster (slot 8) inner padding and gap as shares of a single 3×3 slot's side. */
-    const val MINI_PAD_RATIO = 0.12f
-    const val MINI_GAP_RATIO = 0.075f
 
     /** Trailing open-folder chevron (`Name ›`) proportions relative to the label text size. */
     const val CHEVRON_HEIGHT_RATIO = 0.54f
@@ -117,14 +110,11 @@ object LargeFolderLayout {
         )
     }
 
-    fun hasOverflow(appCount: Int): Boolean = appCount > MAX_SLOTS
+    /** Number of direct-launch full-size app slots shown in the 3×3 grid (0..9). */
+    fun directSlotCount(appCount: Int): Int = appCount.coerceIn(0, MAX_SLOTS)
 
-    /** Number of direct-launch app slots (0..8 for ≤9 apps; 0..7 when slot 8 is the 2×2 mini-cluster). */
-    fun directSlotCount(appCount: Int): Int =
-        if (hasOverflow(appCount)) DIRECT_SLOTS_OVERFLOW else appCount.coerceAtLeast(0)
-
-    /** Total apps visually represented on the closed folder (≤9, or 8 direct + up to 4 mini-cluster = 12). */
-    fun shownAppCount(appCount: Int): Int = appCount.coerceIn(0, MAX_SHOWN_APPS)
+    /** Total apps visually represented on the closed 3×3 folder (0..9). */
+    fun shownAppCount(appCount: Int): Int = appCount.coerceIn(0, MAX_SLOTS)
 
     /** Slot index (0..8) rect in container-local coordinates: [left, top, right, bottom]. */
     fun slotBounds(m: Metrics, slot: Int): FloatArray {
@@ -134,20 +124,7 @@ object LargeFolderLayout {
         return floatArrayOf(x, y, x + m.iconSide, y + m.iconSide)
     }
 
-    /** Sub-icon [miniIndex] (0..3) inside the 9th-slot 2×2 mini-cluster in container-local coordinates. */
-    fun miniBounds(m: Metrics, miniIndex: Int): FloatArray {
-        val base = slotBounds(m, MAX_SLOTS - 1)
-        val sz = m.iconSide
-        val pad = sz * MINI_PAD_RATIO
-        val gap = sz * MINI_GAP_RATIO
-        val mini = (sz - pad * 2f - gap) / 2f
-        val i = miniIndex.coerceIn(0, MINI_SLOTS - 1)
-        val x = base[0] + pad + (i % 2) * (mini + gap)
-        val y = base[1] + pad + (i / 2) * (mini + gap)
-        return floatArrayOf(x, y, x + mini, y + mini)
-    }
-
-    /** Direct app index under container-local ([lx], [ly]), or -1 if tapping empty space or the 9th mini-cluster. */
+    /** Direct app index under container-local ([lx], [ly]), or -1 if tapping empty space or the label. */
     fun hitDirectApp(m: Metrics, appCount: Int, lx: Float, ly: Float): Int {
         val direct = directSlotCount(appCount)
         for (i in 0 until direct) {
@@ -165,9 +142,8 @@ object LargeFolderLayout {
  *    preserving a tidy gutter to neighboring icons and aligning its label with Row 1 labels.
  *  - Pure 100%-transparent widget blur ([WidgetGlass.bitmap]) with no outline or white sheen, plus optional
  *    user-chosen custom folder tint.
- *  - Displays up to 9 directly tappable apps in a 3×3 grid. When the folder holds more than 9 apps,
- *    slots 0..7 launch directly and slot 8 shows a frosted 2×2 mini-cluster of the next 4 apps
- *    that opens the full folder on tap.
+ *  - Displays up to 9 directly tappable full-size apps in a 3×3 grid (no nested mini-folder in slot 8),
+ *    while tapping the label (`Name ›`) or padding opens the full folder cleanly with 1-to-1 icon flights.
  */
 @SuppressLint("ViewConstructor")
 class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(context, dp) {
@@ -232,25 +208,17 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
 
     override fun iconTop(): Int = metrics().top.roundToInt()
 
-    /**
-     * Rect of app [rank] in pane/icon coordinates:
-     *  - For ≤9 apps: 3×3 slot [rank] (0..8).
-     *  - For >9 apps: 3×3 slot [rank] for 0..7, and the 2×2 mini-cluster sub-slot for 8..11.
-     */
+    /** Rect of app [rank] (0..8) in pane/icon coordinates. */
     override fun childRect(rank: Int, out: RectF) {
         setChildRect(metrics(), rank, out)
     }
 
     private fun setChildRect(m: LargeFolderLayout.Metrics, rank: Int, out: RectF) {
-        val b = if (LargeFolderLayout.hasOverflow(apps.size) && rank >= LargeFolderLayout.DIRECT_SLOTS_OVERFLOW) {
-            LargeFolderLayout.miniBounds(m, rank - LargeFolderLayout.DIRECT_SLOTS_OVERFLOW)
-        } else {
-            LargeFolderLayout.slotBounds(m, rank)
-        }
+        val b = LargeFolderLayout.slotBounds(m, rank)
         out.set(b[0], b[1], b[2], b[3])
     }
 
-    /** Absolute app index under ([x], [y]) in view coords, or -1 for empty space / label / 9th mini-cluster (opens folder). */
+    /** Absolute app index under ([x], [y]) in view coords, or -1 for empty space / label (opens folder). */
     fun hitApp(x: Float, y: Float): Int {
         val lx = x - iconLeft().toFloat()
         val ly = y - iconTop().toFloat()
@@ -377,9 +345,7 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
     // ---- Transparent Widget Glass Rendering ----
 
     private val slot = RectF()
-    private val miniSlot = RectF()
     private val paneClipPath = Path()
-    private val miniTilePath = Path()
     private val paneGlassPaint = GlassPaint()
     private val slotGlassPaint = GlassPaint()
     private val drawnAt = Matrix()
@@ -390,11 +356,6 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
     private var slotPathShape = ""
 
     private val tintFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val miniTileFillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val miniTileRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = dp.dp(0.95f)
-    }
 
     private fun effectiveDarkText(): Boolean =
         (if (GlassPaint.overrideActive) GlassPaint.overrideDarkText else null) ?: darkText
@@ -446,7 +407,6 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
 
     override fun drawIcon(canvas: Canvas, left: Int, top: Int) {
         val m = metrics()
-        val lightWallpaper = effectiveDarkText()
 
         canvas.save()
         canvas.translate(left.toFloat(), top.toFloat())
@@ -483,35 +443,6 @@ class LargeFolderIconView(context: Context, dp: DeviceProfile) : FolderIconView(
                     }
                 }
                 shaped.draw(canvas, bmp, slot, bmpPaint)
-            }
-
-            // 9th slot: One UI 2×2 mini-cluster when holding > 9 apps
-            if (LargeFolderLayout.hasOverflow(apps.size)) {
-                val base = LargeFolderLayout.slotBounds(m, LargeFolderLayout.MAX_SLOTS - 1)
-                slot.set(base[0], base[1], base[2], base[3])
-                if (!bare) {
-                    val tileSz = slot.width()
-                    IconShape.path(miniTilePath, tileSz / 2f, tileSz / 2f, tileSz, IconShape.container)
-                    miniTileFillPaint.color = if (lightWallpaper) 0x80FFFFFF.toInt() else 0x30FFFFFF
-                    miniTileFillPaint.alpha = (Color.alpha(miniTileFillPaint.color) * previewAlpha * containerAlpha).toInt()
-                    miniTileRimPaint.color = if (lightWallpaper) 0x44000000 else 0x4DFFFFFF
-                    miniTileRimPaint.alpha = (Color.alpha(miniTileRimPaint.color) * previewAlpha * containerAlpha).toInt()
-                    canvas.save()
-                    canvas.translate(slot.left, slot.top)
-                    canvas.drawPath(miniTilePath, miniTileFillPaint)
-                    canvas.drawPath(miniTilePath, miniTileRimPaint)
-                    canvas.restore()
-                }
-                val startIdx = LargeFolderLayout.DIRECT_SLOTS_OVERFLOW
-                val miniCount = minOf(LargeFolderLayout.MINI_SLOTS, apps.size - startIdx)
-                for (mi in 0 until miniCount) {
-                    val appIdx = startIdx + mi
-                    if (appIdx in hiddenPreviews) continue
-                    val bmp = resolvedBitmap(appIdx) ?: continue
-                    val mb = LargeFolderLayout.miniBounds(m, mi)
-                    miniSlot.set(mb[0], mb[1], mb[2], mb[3])
-                    shaped.draw(canvas, bmp, miniSlot, bmpPaint)
-                }
             }
         }
 
