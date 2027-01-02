@@ -309,11 +309,14 @@ class IconFactory(private val context: Context) {
         private const val CLEAR_FROST_INFILL = 0.78f
         private const val CLEAR_RP_BEVEL = 0.34f
         /**
-         * Clear Colour / Minimal Colour: solid black symbols (T3, X, Threads) lift to this off-black floor (#1A1A1A,
-         * mockup A of mockups/solid-black-dark-gray.html) so they soften on glass without altering lighter dark
-         * charcoal icons like GitHub (#1F2328) or dark details inside colourful icons (Waze, Monopoly GO).
+         * Clear Colour / Minimal Colour frosted white (80 % white, #CCFFFFFF): used for Instagram's camera glyph
+         * ([drawInstagramGlyph]) and for inverting black/near-black symbols (Threads, Code Chat, X, GitHub, etc.)
+         * so they stay legible on frosted glass.
          */
-        private const val CLEAR_BLACK_FLOOR = 0x1A
+        internal const val CLEAR_FROST_WHITE_ALPHA = 0xCC
+        internal const val CLEAR_FROST_WHITE = (CLEAR_FROST_WHITE_ALPHA shl 24) or 0x00FFFFFF
+        private const val CLEAR_DARK_INVERT_MIN_SHARE = 0.65f
+        private const val CLEAR_DARK_INVERT_MAX_LIGHT = 0.10f
         /** iOS Dark's plate, top to foot (measured), and its overall colour for the Zoom In card. */
         private const val IOS_DARK_TOP = 0xFF333333.toInt()
         private const val IOS_DARK_BOTTOM = 0xFF101010.toInt()
@@ -581,6 +584,68 @@ class IconFactory(private val context: Context) {
             val topWhite = 0.11f + (0.05f - 0.11f) * whiteFactor
             val bottomBlack = 0.095f + (0.025f - 0.095f) * whiteFactor
             return topWhite to bottomBlack
+        }
+
+        private fun smoothStep(e0: Float, e1: Float, x: Float): Float {
+            val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+            return t * t * (3f - 2f * t)
+        }
+
+        /**
+         * Inverts predominantly black / near-black Clear Colour symbols (Threads, Code Chat, X, GitHub, etc.) into
+         * Instagram's frosted white ([CLEAR_FROST_WHITE], #CCFFFFFF) in-place so they keep high contrast on frosted
+         * glass. Colourful accents inside a mostly black glyph (e.g. Feedii's yellow dot) stay untouched, while
+         * colourful icons with dark details (Waze, Monopoly GO) or dark icons carrying opaque white interiors are
+         * left alone. Returns true when any pixel changed.
+         */
+        internal fun invertDarkClearPixels(px: IntArray): Boolean {
+            var dark = 0f
+            var all = 0f
+            var solidLight = 0f
+            var solidAll = 0f
+            for (p in px) {
+                val a = (p ushr 24) / 255f
+                if (a < 0.05f) continue
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val lum = (r * 0.2126f + g * 0.7152f + b * 0.0722f) / 255f
+                val ch = (maxOf(r, g, b) - minOf(r, g, b)) / 255f
+                all += a
+                dark += a * (1f - smoothStep(0.16f, 0.32f, lum)) * (1f - smoothStep(0.10f, 0.20f, ch))
+                if (a >= 0.5f) {
+                    solidAll += a
+                    solidLight += a * smoothStep(0.55f, 0.75f, lum) * (1f - smoothStep(0.10f, 0.22f, ch))
+                }
+            }
+            if (all <= 0f) return false
+            val darkFrac = dark / all
+            val lightFrac = if (solidAll > 0f) solidLight / solidAll else 0f
+            if (darkFrac < CLEAR_DARK_INVERT_MIN_SHARE || lightFrac > CLEAR_DARK_INVERT_MAX_LIGHT) return false
+
+            val frostScale = CLEAR_FROST_WHITE_ALPHA / 255f
+            var changed = false
+            for (i in px.indices) {
+                val p = px[i]
+                val a = p ushr 24
+                if (a == 0) continue
+                val r = (p ushr 16) and 0xFF
+                val g = (p ushr 8) and 0xFF
+                val b = p and 0xFF
+                val ch = (maxOf(r, g, b) - minOf(r, g, b)) / 255f
+                val neutral = 1f - smoothStep(0.10f, 0.22f, ch)
+                if (neutral <= 0f) continue
+                val nr = r + ((255 - r) * neutral).roundToInt()
+                val ng = g + ((255 - g) * neutral).roundToInt()
+                val nb = b + ((255 - b) * neutral).roundToInt()
+                val na = (a * (1f - (1f - frostScale) * neutral)).roundToInt().coerceIn(0, 255)
+                val out = (na shl 24) or (nr shl 16) or (ng shl 8) or nb
+                if (out != p) {
+                    px[i] = out
+                    changed = true
+                }
+            }
+            return changed
         }
     }
 
@@ -2161,7 +2226,7 @@ class IconFactory(private val context: Context) {
             applyEmboss(c, size)
             return clip(layers, size)
         }
-        liftSolidBlack(glyph)
+        invertDarkGlyph(glyph, pkg)
         clearSheen(glyph)
         softShadow(c, glyph, size, CLEAR_SHADOW)
         symbolEdge(c, glyph, size)
@@ -2250,38 +2315,19 @@ class IconFactory(private val context: Context) {
     }
 
     /**
-     * Softens solid black Clear Colour / Minimal Colour symbols (T3, X, Threads) to [CLEAR_BLACK_FLOOR] (#1A1A1A):
-     * gated on [darkShare] so colourful icons with dark details (Waze's eyes, Monopoly GO) stay untouched, and floored
-     * per channel so icons already lighter than #1A1A1A (GitHub #1F2328) are left alone.
+     * Inverts predominantly black / near-black Clear Colour / Minimal Colour symbols (Threads, Code Chat, X, GitHub)
+     * into Instagram's frosted white ([CLEAR_FROST_WHITE], #CCFFFFFF) via [invertDarkClearPixels]. Leaves the
+     * hand-drawn graphite [CAMERA] glyph untouched.
      */
-    private fun liftSolidBlack(glyph: Bitmap) {
+    private fun invertDarkGlyph(glyph: Bitmap, pkg: String?) {
+        if (pkg in CAMERA) return
         val box = opaqueBounds(glyph)
         if (box.isEmpty) return
-        val share = smooth(0.55f, 0.85f, darkShare(glyph, box))
-        if (share <= 0f) return
         val w = box.width()
         val h = box.height()
         val px = IntArray(w * h)
         glyph.getPixels(px, 0, w, box.left, box.top, w, h)
-        var changed = false
-        for (i in px.indices) {
-            val p = px[i]
-            val a = p ushr 24
-            if (a == 0) continue
-            val neutral = 1f - smooth(0.10f, 0.22f, chroma(p))
-            val k = share * neutral
-            if (k <= 0f) continue
-            val r = Color.red(p)
-            val g = Color.green(p)
-            val b = Color.blue(p)
-            if (r >= CLEAR_BLACK_FLOOR && g >= CLEAR_BLACK_FLOOR && b >= CLEAR_BLACK_FLOOR) continue
-            val nr = r + ((max(r, CLEAR_BLACK_FLOOR) - r) * k).roundToInt()
-            val ng = g + ((max(g, CLEAR_BLACK_FLOOR) - g) * k).roundToInt()
-            val nb = b + ((max(b, CLEAR_BLACK_FLOOR) - b) * k).roundToInt()
-            px[i] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
-            changed = true
-        }
-        if (changed) glyph.setPixels(px, 0, w, box.left, box.top, w, h)
+        if (invertDarkClearPixels(px)) glyph.setPixels(px, 0, w, box.left, box.top, w, h)
     }
 
     /**
@@ -2513,7 +2559,7 @@ class IconFactory(private val context: Context) {
             ownIcon(Canvas(layers), src, size)
             return clip(layers, size)
         }
-        liftSolidBlack(glyph)
+        invertDarkGlyph(glyph, pkg)
         clearSheen(glyph)
         return minimal(glyph, size, edge)
     }
@@ -2977,7 +3023,7 @@ class IconFactory(private val context: Context) {
      * and glare-free without darkening toward the bottom.
      */
     private fun drawInstagramGlyph(c: Canvas, cx: Float, cy: Float, w: Float) {
-        val color = 0xCCFFFFFF.toInt()
+        val color = CLEAR_FROST_WHITE
         val stroke = w * 0.094f
         val half = (w - stroke) / 2f
         val frameRect = RectF(cx - half, cy - half, cx + half, cy + half)

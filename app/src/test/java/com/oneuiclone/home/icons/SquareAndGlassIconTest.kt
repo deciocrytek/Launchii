@@ -1,6 +1,7 @@
 package com.oneuiclone.home.icons
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -82,5 +83,58 @@ class SquareAndGlassIconTest {
         assertTrue("Coloured plates should get stronger top lift than white plates", midTop > whiteTop)
         assertEquals(midTop, darkTop, 1e-4f)
         assertTrue("White glyph fade should remain crisp (>= 0.80)", IconFactory.IOS_FADE >= 0.80f)
+    }
+
+    @Test
+    fun clearColourInvertsSolidBlackAndCharcoalToInstagramFrostedWhite() {
+        // Pure black icon (X, Threads, Code Chat) with transparent cutout and anti-aliased grey edge.
+        val px = intArrayOf(
+            0x00000000,
+            0xFF000000.toInt(),
+            0xFF1A1A1A.toInt(),
+            0xFF1F2328.toInt(), // GitHub charcoal
+            0x80606060.toInt(), // Anti-aliased edge pixel
+        )
+        assertTrue(IconFactory.invertDarkClearPixels(px))
+        assertEquals(0x00000000, px[0])
+        assertEquals(IconFactory.CLEAR_FROST_WHITE, px[1])
+        assertEquals(IconFactory.CLEAR_FROST_WHITE, px[2])
+        assertEquals(IconFactory.CLEAR_FROST_WHITE, px[3])
+        // Anti-aliased edge becomes white with alpha scaled by 0xCC / 255 (~0x66).
+        assertEquals(0x00FFFFFF, px[4] and 0x00FFFFFF)
+        val edgeAlpha = px[4] ushr 24
+        assertTrue("Expected frosted edge alpha ~102, got $edgeAlpha", edgeAlpha in 101..103)
+    }
+
+    @Test
+    fun clearColourInvertsBlackBodyWhilePreservingColouredAccent() {
+        // Feedii-style icon: 94% black body + 6% bright yellow dot.
+        val yellow = 0xFFF5B400.toInt()
+        val px = IntArray(100) { if (it < 94) 0xFF121212.toInt() else yellow }
+        assertTrue(IconFactory.invertDarkClearPixels(px))
+        assertEquals(IconFactory.CLEAR_FROST_WHITE, px[0])
+        assertEquals(IconFactory.CLEAR_FROST_WHITE, px[93])
+        assertEquals(yellow, px[94])
+        assertEquals(yellow, px[99])
+    }
+
+    @Test
+    fun clearColourLeavesColourfulWhiteAndDualToneIconsUntouched() {
+        // Colourful icon with dark details (Waze: 75% blue, 25% black).
+        val waze = IntArray(100) { if (it < 75) 0xFF33CCFF.toInt() else 0xFF000000.toInt() }
+        val wazeCopy = waze.copyOf()
+        assertFalse(IconFactory.invertDarkClearPixels(waze))
+        assertTrue(waze.contentEquals(wazeCopy))
+
+        // Black badge with opaque white interior (75% black, 25% white) must not collapse to white-on-white.
+        val dualTone = IntArray(100) { if (it < 75) 0xFF000000.toInt() else 0xFFFFFFFF.toInt() }
+        val dualCopy = dualTone.copyOf()
+        assertFalse(IconFactory.invertDarkClearPixels(dualTone))
+        assertTrue(dualTone.contentEquals(dualCopy))
+
+        // Instagram's frosted white glyph stays untouched.
+        val instagram = IntArray(100) { IconFactory.CLEAR_FROST_WHITE }
+        assertFalse(IconFactory.invertDarkClearPixels(instagram))
+        assertEquals(IconFactory.CLEAR_FROST_WHITE, instagram[0])
     }
 }
